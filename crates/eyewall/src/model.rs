@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase, bank_from_backup_path};
+use gamesir_hid::{BackupDir, Command, DeviceEvent, PadInfo, SavePhase, bank_from_backup_path};
 use gamesir_proto::bank::{Bank, Slot, SwitchTarget};
 use gamesir_proto::commands::Paddle;
 use gamesir_proto::image::Image;
@@ -21,8 +21,8 @@ use gamesir_proto::profile::{
 };
 use gamesir_proto::session::SessionEvent;
 
-/// Default vibration preview duration when testing motors from the UI.
-const VIBRATE_PREVIEW_DURATION: Duration = Duration::from_millis(500);
+/// Vibration test duration, as in the official app.
+const VIBRATE_PREVIEW_DURATION: Duration = Duration::from_millis(1000);
 /// Fallback motor intensity when both grip motors are set to 0 during a vibration test.
 const VIBRATE_FALLBACK_INTENSITY: u8 = 50;
 /// Wired USB product IDs for the Cyclone 2 (R4).
@@ -133,6 +133,7 @@ pub struct AppModel {
     firmware: Option<(String, String)>,
     holders: Vec<(u32, String)>,
     device: Option<PadInfo>,
+    backup_dir: Option<BackupDir>,
 }
 
 impl Default for AppModel {
@@ -154,6 +155,7 @@ impl Default for AppModel {
             firmware: None,
             holders: Vec::new(),
             device: None,
+            backup_dir: None,
         }
     }
 }
@@ -502,6 +504,15 @@ impl AppModel {
 
     pub fn device(&self) -> Option<&PadInfo> {
         self.device.as_ref()
+    }
+
+    /// Records where the worker writes this connection's pre-write backups.
+    pub fn set_backup_dir(&mut self, dir: BackupDir) {
+        self.backup_dir = Some(dir);
+    }
+
+    pub fn backup_dir(&self) -> Option<&BackupDir> {
+        self.backup_dir.as_ref()
     }
 
     pub fn connection_label(&self) -> &'static str {
@@ -930,7 +941,7 @@ fn slot_one() -> Slot {
     Slot::new(1).expect("slot 1 is valid")
 }
 
-fn bank_label(bank: Bank) -> String {
+pub fn bank_label(bank: Bank) -> String {
     match bank {
         Bank::Profile(slot) => format!("Profile {}", slot.get()),
         Bank::Shift => "Shift".to_owned(),

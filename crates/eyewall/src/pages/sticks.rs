@@ -96,7 +96,7 @@ fn body(ui: &mut Ui, model: &AppModel, stick: Stick, msgs: &mut Vec<UiMsg>) {
 
     section_label(ui, "Response curve");
     if let Some(Value::Curve(curve)) = model.effective_value(bank, FieldId::Curve(analog))
-        && let Some(edited) = curve_editor(ui, stick, &curve, &dz)
+        && let Some(edited) = curve_editor(ui, stick_key(stick), &curve, &dz)
     {
         msgs.push(UiMsg::Edit(FieldId::Curve(analog), Value::Curve(edited)));
     }
@@ -189,7 +189,7 @@ fn dashed_circle(painter: &egui::Painter, c: Pos2, r: f32, stroke: Stroke) {
 
 /// Curve editor: input percent across, output percent up, the deadzone corners fixed, and the
 /// three stored points draggable. Percentages are against the current (staged) deadzone.
-fn curve_editor(ui: &mut Ui, stick: Stick, curve: &Curve, dz: &Deadzone) -> Option<Curve> {
+pub(crate) fn curve_editor(ui: &mut Ui, key: &str, curve: &Curve, dz: &Deadzone) -> Option<Curve> {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, CURVE_H), Sense::hover());
     let area = rect.shrink(8.0);
@@ -222,7 +222,7 @@ fn curve_editor(ui: &mut Ui, stick: Stick, curve: &Curve, dz: &Deadzone) -> Opti
     for i in 0..pct.len() {
         let (x, y) = pct[i];
         let pos = to_screen(f32::from(x), f32::from(y));
-        let id = ui.id().with(("curve", stick_key(stick), i));
+        let id = ui.id().with(("curve", key, i));
         let resp = ui.interact(
             Rect::from_center_size(pos, Vec2::splat(22.0)),
             id,

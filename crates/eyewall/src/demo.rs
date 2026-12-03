@@ -33,18 +33,22 @@ pub fn demo_pad_info() -> PadInfo {
     }
 }
 
-/// Spawns the real `gamesir-hid` worker thread backed by a [`FakePad`] seeded with the Task 5
-/// controller dumps and a temporary backup directory under `std::env::temp_dir()`.
-pub fn spawn() -> DeviceHandle {
+/// A fresh per-run backup directory for `--demo`: `<tmp>/eyewall-demo-backups-<pid>-<seq>/session`,
+/// so the Settings page lists it like a real `<device>/<unix-ts>` directory.
+pub fn backup_dir() -> BackupDir {
     static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = DEMO_SEQ.fetch_add(1, Ordering::Relaxed);
-    let backup_dir =
-        std::env::temp_dir().join(format!("eyewall-demo-backups-{}-{seq}", std::process::id()));
-    gamesir_hid::spawn(
-        demo_pad_info(),
-        Box::new(DemoTransport::new()),
-        BackupDir::at(backup_dir),
+    BackupDir::at(
+        std::env::temp_dir()
+            .join(format!("eyewall-demo-backups-{}-{seq}", std::process::id()))
+            .join("session"),
     )
+}
+
+/// Spawns the real `gamesir-hid` worker thread backed by a [`FakePad`] seeded with the Task 5
+/// controller dumps, writing backups to `backups`.
+pub fn spawn(backups: BackupDir) -> DeviceHandle {
+    gamesir_hid::spawn(demo_pad_info(), Box::new(DemoTransport::new()), backups)
 }
 
 struct DemoTransport {

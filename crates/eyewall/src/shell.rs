@@ -950,24 +950,16 @@ fn default_stage(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
 }
 
 fn default_inspector(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
-    let page = model.current_page();
-    match page {
-        Page::Buttons => return msgs.extend(pages::buttons::show(ui, model)),
-        Page::Sticks => return msgs.extend(pages::sticks::show(ui, model)),
-        Page::Triggers => return msgs.extend(pages::triggers::show(ui, model)),
-        _ => {}
-    }
-    ui.label(
-        RichText::new(page_label(page))
-            .font(theme::chakra(24.0))
-            .color(theme::INK),
-    );
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(page_description(page))
-            .font(theme::plex(15.0))
-            .color(theme::DIM),
-    );
+    msgs.extend(match model.current_page() {
+        Page::Buttons => pages::buttons::show(ui, model),
+        Page::Sticks => pages::sticks::show(ui, model),
+        Page::Triggers => pages::triggers::show(ui, model),
+        Page::Vibration => pages::vibration::show(ui, model),
+        Page::Lights => pages::lights::show(ui, model),
+        Page::Motion => pages::motion::show(ui, model),
+        Page::Audio => pages::audio::show(ui, model),
+        Page::Settings => pages::settings::show(ui, model),
+    });
 }
 
 /// Sentence-case tab and heading label for a [`Page`].
@@ -981,21 +973,6 @@ pub fn page_label(page: Page) -> &'static str {
         Page::Motion => "Motion",
         Page::Audio => "Audio",
         Page::Settings => "Settings",
-    }
-}
-
-fn page_description(page: Page) -> &'static str {
-    match page {
-        Page::Buttons => {
-            "Press any button on your controller to change what it does. You can also click it in the picture."
-        }
-        Page::Sticks => "Move the sticks to check deadzones and response curves.",
-        Page::Triggers => "Adjust trigger deadzones, curves, and hair trigger thresholds.",
-        Page::Vibration => "Tune grip and trigger motor intensity, or test vibration live.",
-        Page::Lights => "Choose the colour and animation your controller glows.",
-        Page::Motion => "Configure motion aim and tilt sensitivity and activation.",
-        Page::Audio => "Adjust headset volume, microphone mute, and mixer balance.",
-        Page::Settings => "Profile name, layout options, firmware versions, and backups.",
     }
 }
 

@@ -781,7 +781,7 @@ fn vibrate_toggle_light_and_focus_emit_commands() {
         vec![Command::Vibrate {
             left: 100,
             right: 50,
-            duration: Duration::from_millis(500),
+            duration: Duration::from_millis(1000),
         }]
     );
     assert_eq!(

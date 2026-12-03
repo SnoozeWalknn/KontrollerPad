@@ -51,7 +51,9 @@ impl EyewallApp {
         let mut model = AppModel::default();
         let handle = if demo_mode {
             model.on_connect(demo::demo_pad_info());
-            Some(demo::spawn())
+            let backups = demo::backup_dir();
+            model.set_backup_dir(backups.clone());
+            Some(demo::spawn(backups))
         } else {
             connect_live_pad(&mut model)
         };
@@ -140,6 +142,7 @@ fn connect_live_pad(model: &mut AppModel) -> Option<DeviceHandle> {
         if let Ok(transport) = HidrawTransport::open(&info.devnode) {
             let backups = BackupDir::default_for(&info);
             model.on_connect(info.clone());
+            model.set_backup_dir(backups.clone());
             return Some(gamesir_hid::spawn(info, Box::new(transport), backups));
         }
     }

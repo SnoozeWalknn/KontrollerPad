@@ -293,7 +293,7 @@ fn theme_installs_chakra_family_and_spec_tokens() {
 
 #[test]
 fn demo_spawn_loads_all_six_banks_firmware_and_key_state() {
-    let handle = demo::spawn();
+    let handle = demo::spawn(demo::backup_dir());
     let deadline = Instant::now() + Duration::from_secs(5);
 
     let mut banks = HashSet::new();

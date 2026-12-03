@@ -23,7 +23,7 @@ const NEW_STEP: MacroStep = MacroStep {
 };
 
 /// The target grid, in the mockup's order: label and the key code it sends.
-const TARGETS: [(&str, KeyCode); 17] = [
+pub(crate) const TARGETS: [(&str, KeyCode); 17] = [
     ("Nothing", NOTHING),
     ("A", KeyCode(9)),
     ("B", KeyCode(10)),

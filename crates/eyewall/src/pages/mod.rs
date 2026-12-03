@@ -1,9 +1,14 @@
-//! Inspector pages for the Buttons, Sticks and Triggers tabs, the stage overlay they share, and the
+//! Inspector pages for every tab, the stage overlay they share, and the
 //! small widgets they are drawn with.
 
+pub mod audio;
 pub mod buttons;
+pub mod lights;
+pub mod motion;
+pub mod settings;
 pub mod sticks;
 pub mod triggers;
+pub mod vibration;
 
 use std::ops::RangeInclusive;
 
