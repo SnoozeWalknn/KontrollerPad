@@ -5,7 +5,7 @@ use crate::consts::{CHUNK, REPORT_OUT};
 use crate::report::OutReport;
 
 /// Macro-record paddle; the official `FL1`/`FR1` keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Paddle {
     L4,
     R4,

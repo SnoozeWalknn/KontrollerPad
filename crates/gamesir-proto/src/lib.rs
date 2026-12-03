@@ -6,6 +6,7 @@ pub mod consts;
 #[cfg(feature = "fake-pad")]
 pub mod fake_pad;
 pub mod image;
+pub mod profile;
 pub mod reply;
 pub mod report;
 pub mod session;
