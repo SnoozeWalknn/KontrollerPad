@@ -51,6 +51,7 @@ dependencies = [
 name = "gamesir-proto"
 version = "0.1.0"
 dependencies = [
+ "gamesir-proto",
  "serde_json",
 ]
 

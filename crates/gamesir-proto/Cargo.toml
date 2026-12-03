@@ -5,7 +5,13 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `FakePad`, a scripted controller for tests and demo mode.
+fake-pad = []
+
 [dependencies]
 
 [dev-dependencies]
+# Self-reference so this crate's own tests can use `FakePad`.
+gamesir-proto = { path = ".", features = ["fake-pad"] }
 serde_json = "1.0.154"

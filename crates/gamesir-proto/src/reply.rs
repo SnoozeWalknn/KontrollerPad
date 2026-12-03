@@ -166,3 +166,60 @@ pub fn data_frame(report: &[u8]) -> Option<DataFrame<'_>> {
         data: rest.get(..*len as usize)?,
     })
 }
+
+/// Device and dongle firmware versions from a `ReadFirmwareVersionAck`, as the official
+/// `Tn.resolveFwVersion` reads them: bytes 4..9 and 12..17, each formatted by the official `O`.
+/// Short reports yield shorter (or empty) strings, as `Buffer.slice` does.
+pub fn fw_versions(report: &[u8]) -> (String, String) {
+    let slice = |start: usize, end: usize| &report[start.min(report.len())..end.min(report.len())];
+    (js_version(slice(4, 9)), js_version(slice(12, 17)))
+}
+
+/// Characters the official `on.trim` strips from both ends.
+fn js_trim_char(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\n' | '\r' | '\t' | '\u{0B}' | '\u{0C}' | '\u{A0}' | '\0' | '\u{2000}'
+            ..='\u{200B}' | '\u{2028}' | '\u{2029}' | '\u{3000}'
+    )
+}
+
+/// The JS regex class `[\s\0]`.
+fn js_space_or_nul(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\0' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// The official `O(utf8(bytes))`: `trim(s).replace(/[\s\0]/g, "").split("").join(".")`.
+/// `split("")` cuts UTF-16 units, so an astral character becomes two lone surrogates there;
+/// Rust strings cannot hold those, so each half becomes U+FFFD (see docs/deviations.md).
+fn js_version(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    for c in text
+        .trim_matches(js_trim_char)
+        .chars()
+        .filter(|&c| !js_space_or_nul(c))
+    {
+        let (unit, count) = match c.len_utf16() {
+            1 => (c, 1),
+            _ => ('\u{FFFD}', 2),
+        };
+        for _ in 0..count {
+            if !out.is_empty() {
+                out.push('.');
+            }
+            out.push(unit);
+        }
+    }
+    out
+}

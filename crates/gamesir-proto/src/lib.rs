@@ -3,5 +3,8 @@
 pub mod bank;
 pub mod commands;
 pub mod consts;
+#[cfg(feature = "fake-pad")]
+pub mod fake_pad;
 pub mod reply;
 pub mod report;
+pub mod session;
