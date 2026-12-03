@@ -13,6 +13,7 @@ use gamesir_proto::profile::{
 };
 
 use crate::model::{AppModel, Page, StagedField, StagedValue, UiMsg};
+use crate::pad_art::{self, PadVisual};
 use crate::theme;
 
 const HEADER_HEIGHT: f32 = 60.0;
@@ -944,33 +945,14 @@ fn describe_staged(field: &StagedField, value: &StagedValue) -> (String, String)
     }
 }
 
-fn default_stage(ui: &mut Ui, model: &AppModel, _msgs: &mut Vec<UiMsg>) {
-    let rect = ui.max_rect();
-    let pad_box = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.top() + rect.height() * 0.48),
-        Vec2::new(
-            (rect.width() * 0.72).min(640.0),
-            (rect.height() * 0.68).min(410.0),
-        ),
-    );
-    ui.painter().rect_stroke(
-        pad_box,
-        CornerRadius::same(24),
-        Stroke::new(1.0_f32, theme::SEAM),
-        StrokeKind::Inside,
-    );
-    let label = if model.connected() {
-        "Cyclone 2"
-    } else {
-        "Connect your Cyclone 2 to begin"
-    };
-    ui.painter().text(
-        pad_box.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        theme::chakra(18.0),
-        theme::DIM,
-    );
+fn default_stage(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
+    let visual = PadVisual::from_model(model);
+    if let Some(clicked) = pad_art::shared().show(ui, &visual)
+        && model.current_page() == Page::Buttons
+        && let Some(button) = clicked.to_button()
+    {
+        msgs.push(UiMsg::SelectButton(button));
+    }
 }
 
 fn default_inspector(ui: &mut Ui, model: &AppModel, _msgs: &mut Vec<UiMsg>) {
