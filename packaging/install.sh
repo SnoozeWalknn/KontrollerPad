@@ -4,7 +4,13 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(dirname "$here")"
-bin="${1:-$root/target/release/eyewall}"
+if [[ $# -ge 1 ]]; then
+    bin="$1"
+elif [[ -x "$here/eyewall" ]]; then
+    bin="$here/eyewall"
+else
+    bin="$root/target/release/eyewall"
+fi
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 if [[ ! -x "$bin" ]]; then

@@ -19,20 +19,28 @@ Not included: firmware updates. Use the official app for those.
 
 ## Install
 
+From the release tarball, unpack it and run:
+
+```sh
+./install.sh
+```
+
+From a source checkout:
+
 ```sh
 cargo build --release --locked -p eyewall
 packaging/install.sh
 ```
 
 `install.sh` installs `eyewall` to `~/.local/bin` and the launcher and icon to
-`~/.local/share`, then prints the udev commands to run with `sudo`:
+`~/.local/share`, then prints the udev commands to run with `sudo`, like these:
 
 ```sh
-sudo install -Dm644 packaging/70-gamesir.rules /etc/udev/rules.d/70-gamesir.rules
+sudo install -Dm644 70-gamesir.rules /etc/udev/rules.d/70-gamesir.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-Unplug and replug the dongle afterwards. `packaging/uninstall.sh` removes what
+Unplug and replug the dongle afterwards. `uninstall.sh` (in the tarball or `packaging/`) removes what
 `install.sh` installed and keeps your backups. On Arch, `makepkg -si` builds
 and installs a package, udev rule included.
 
