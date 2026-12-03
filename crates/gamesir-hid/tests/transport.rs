@@ -89,21 +89,21 @@ fn other_holders_lists_processes() {
     // The calling process also holds it; it must not be listed.
     let _own = fs::File::open(&path).unwrap();
 
-    let mut child = Command::new("sh")
-        .arg("-c")
-        .arg("exec 3<\"$1\"; exec sleep 5")
-        .arg("sh")
-        .arg(&path)
-        .stdin(Stdio::null())
+    // `sleep` holds the file as its stdin from exec onward; no shell in between.
+    let mut child = Command::new("sleep")
+        .arg("5")
+        .stdin(Stdio::from(fs::File::open(&path).unwrap()))
         .spawn()
         .unwrap();
     let child_pid = child.id();
+    let expected = (child_pid, "sleep".to_string());
 
-    // Wait until the child has the fd open.
+    // Between fork and exec the child already holds the fd under the parent's
+    // comm, so wait for exactly the asserted entry.
     let deadline = Instant::now() + Duration::from_secs(3);
     let holders = loop {
         let h = other_holders(&path);
-        if h.iter().any(|(pid, _)| *pid == child_pid) || Instant::now() > deadline {
+        if h.contains(&expected) || Instant::now() > deadline {
             break h;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -111,10 +111,7 @@ fn other_holders_lists_processes() {
     child.kill().unwrap();
     child.wait().unwrap();
 
-    assert!(
-        holders.contains(&(child_pid, "sleep".to_string())),
-        "{holders:?}"
-    );
+    assert!(holders.contains(&expected), "{holders:?}");
     assert!(
         holders.iter().all(|(pid, _)| *pid != std::process::id()),
         "{holders:?}"
