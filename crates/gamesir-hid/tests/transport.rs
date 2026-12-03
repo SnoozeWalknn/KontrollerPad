@@ -14,7 +14,7 @@ fn permission_denied_mentions_udev_rule() {
     fs::write(&path, []).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let err = HidrawTransport::open(&path).err().expect("open must fail");
+    let err = HidrawTransport::open(&path).expect_err("open must fail");
     assert!(
         matches!(&err, HidError::PermissionDenied(p) if p == &path),
         "{err:?}"

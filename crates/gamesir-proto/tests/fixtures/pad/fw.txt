@@ -1,0 +1,3 @@
+# Hardware checkpoint 1, 2026-12-03, /dev/hidraw11 3537:0575 (2.4 GHz dongle)
+device: no reply
+dongle: no reply
