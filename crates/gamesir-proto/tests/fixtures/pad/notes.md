@@ -37,6 +37,26 @@ Captured read-only with `gamesir-probe` on 2026-12-03.
   | 10–24 | IMU and timestamp |
   | 36 | 47, probably battery (the JS reads charge from byte 35 and battery from byte 36) |
 
-## Deferred
-- Op-6 ack payloads cannot be observed read-only, because reads answer with op 5. Ack capture
-  is deferred to Task 11.
+## Hardware checkpoint 2 (writes, Task 11)
+- Run with `gamesir-probe --scratch-test` on 2026-12-03 against `/dev/hidraw11` (`3537:100b`,
+  uniq `00006F64096B22E7`, firmware `3.5.2` / dongle `1.2.1`, no other holders).
+- Profile 4 (bank 4) and Light (bank 32) only; pre-write backups written before the first op-3.
+- Every field family passed `apply` → worker `Save` → `Verified ok` → full-bank `Reread` with only
+  its own byte range(s) changed:
+  - `name` (`FieldId::Name`): `ok`
+  - `keymap` (`FieldId::KeyMap(Button::L4)`): `ok`
+  - `motor` (`FieldId::Motor(Motor::Left)`): `ok`
+  - `stick_deadzone` (`FieldId::Deadzone(Analog::Stick(Stick::Left))`): `ok`
+  - `motion` (`FieldId::MotionOrientation(MotionKind::Aim)`): `ok`
+  - `extend` (`FieldId::Extend(Extend::DpadDiagonalLock)`): `ok`
+  - `light` (`LightField::Kind(0)` solid + `LightField::Frame { slot: 0, frame: 0, zone: LeftGrip }`): `ok`
+- Restore of both Profile 4 and Light 32 from their pre-write backups passed `Verified ok` and
+  full-bank `Reread` byte-for-byte equal to the pre-test dumps (`restored`).
+
+## Op-6 ack payloads (R10)
+- Captured 19 op-6 write acks across all Profile 4 and Light 32 writes and restores; all 19/19
+  shared the exact same 16-byte prefix:
+  `10 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
+- Firmware `3.5.2` sends bare `[0x10, 0x06, 0x00, ...]` without echoing bank, offset, or length.
+  `Session` therefore keeps its existing op-6 ack match for in-flight writes/switches, relying on
+  `Request::Verify` (op-16 read-back) as the correctness net.

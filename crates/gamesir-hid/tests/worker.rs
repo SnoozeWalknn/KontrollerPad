@@ -1162,3 +1162,74 @@ fn unrelated_profile_read_failure_does_not_abort_loading_base() {
 
     handle.tx.send(Command::Shutdown).unwrap();
 }
+
+#[test]
+fn reread_command_reads_fresh_bank_image_from_device() {
+    let tmp = TempDir::new().unwrap();
+    let backups = BackupDir::at(tmp.path().to_path_buf());
+    let bank = profile(4);
+    let base = sample_image(bank);
+    let mut edited_bytes = base.bytes().to_vec();
+    edited_bytes[42] ^= 0x5A;
+    let edited = Image::new(bank, edited_bytes).unwrap();
+
+    let state = Arc::new(Mutex::new(SharedState::default()));
+    let handle = spawn(
+        pad_info("reread-test"),
+        Box::new(FakeTransport::new(Arc::clone(&state))),
+        backups,
+    );
+    wait_for_initial_load(&handle);
+
+    handle
+        .tx
+        .send(Command::Save {
+            image: edited.clone(),
+            base,
+        })
+        .unwrap();
+    recv_until(&handle, |ev| {
+        matches!(
+            ev,
+            DeviceEvent::SaveProgress {
+                bank: b,
+                phase: SavePhase::Saved
+            } if *b == bank
+        )
+    });
+
+    let reads_before = state
+        .lock()
+        .unwrap()
+        .sent_frames
+        .iter()
+        .filter(|f| f.as_bytes()[1] == 4 && f.as_bytes()[2] == bank.id())
+        .count();
+
+    handle.tx.send(Command::Reread(bank)).unwrap();
+    let events = recv_until(&handle, |ev| {
+        matches!(
+            ev,
+            DeviceEvent::Session(SessionEvent::ImageLoaded { bank: b, .. }) if *b == bank
+        )
+    });
+
+    let loaded = events.iter().find_map(|ev| match ev {
+        DeviceEvent::Session(SessionEvent::ImageLoaded { bank: b, bytes }) if *b == bank => {
+            Some(bytes.as_slice())
+        }
+        _ => None,
+    });
+    assert_eq!(loaded, Some(edited.bytes()));
+
+    let reads_after = state
+        .lock()
+        .unwrap()
+        .sent_frames
+        .iter()
+        .filter(|f| f.as_bytes()[1] == 4 && f.as_bytes()[2] == bank.id())
+        .count();
+    assert_eq!(reads_after, reads_before + 12);
+
+    handle.tx.send(Command::Shutdown).unwrap();
+}

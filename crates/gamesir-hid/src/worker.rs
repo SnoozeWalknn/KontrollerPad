@@ -37,6 +37,7 @@ pub enum Command {
         base: Image,
     },
     Restore(PathBuf),
+    Reread(Bank),
     Switch(SwitchTarget),
     Vibrate {
         left: u8,
@@ -109,6 +110,7 @@ pub fn spawn(info: PadInfo, transport: Box<dyn Transport>, backups: BackupDir) -
 enum PendingOp {
     Save { image: Image, base: Image },
     Restore(PathBuf),
+    Reread(Bank),
 }
 
 enum SaveStage {
@@ -233,6 +235,9 @@ impl Worker {
             Command::Restore(path) => {
                 self.pending_ops.push_back(PendingOp::Restore(path));
             }
+            Command::Reread(bank) => {
+                self.pending_ops.push_back(PendingOp::Reread(bank));
+            }
             Command::Switch(target) => {
                 self.session.request(Request::Switch(target), now);
             }
@@ -281,6 +286,10 @@ impl Worker {
             match op {
                 PendingOp::Save { image, base } => self.start_save(image, base),
                 PendingOp::Restore(path) => self.start_restore(path),
+                PendingOp::Reread(bank) => {
+                    self.reread_pending = Some(bank);
+                    self.session.request(Request::Reread(bank), Instant::now());
+                }
             }
         }
         started
@@ -651,6 +660,7 @@ impl Worker {
                         });
                     }
                 }
+                PendingOp::Reread(_) => {}
             }
         }
         let _ = self.emit(DeviceEvent::Disconnected);
