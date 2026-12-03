@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Eyewall
+GenericName=Controller configurator
+Comment=Configure the GameSir Cyclone 2 controller
+Exec=eyewall
+Icon=eyewall
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=gamesir;cyclone;controller;gamepad;
