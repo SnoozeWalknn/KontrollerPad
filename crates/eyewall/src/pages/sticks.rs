@@ -54,7 +54,7 @@ fn body(ui: &mut Ui, model: &AppModel, stick: Stick, msgs: &mut Vec<UiMsg>) {
             Stick::Left => ks.left_stick,
             Stick::Right => ks.right_stick,
         };
-        Vec2::new(axis(x), axis(y))
+        live_point(x, y)
     });
     plot(ui, stick, live, &dz);
 
@@ -106,8 +106,17 @@ fn body(ui: &mut Ui, model: &AppModel, stick: Stick, msgs: &mut Vec<UiMsg>) {
     }
 }
 
-fn axis(v: i16) -> f32 {
-    (KeyState::normalize_axis(v) / 10_000.0) as f32
+/// The plot position of a raw stick reading, in units of the travel ring (−1..=1 per axis).
+pub fn live_point(x: i16, y: i16) -> Vec2 {
+    Vec2::new(
+        KeyState::normalize_axis(x) as f32,
+        KeyState::normalize_axis(y) as f32,
+    )
+}
+
+/// True when a trail point lies inside the inner deadzone and is drawn dim.
+pub fn is_dim(p: Vec2, dz: &Deadzone) -> bool {
+    p.length() < f32::from(dz.begin) / 100.0
 }
 
 /// The 230 px plot: travel ring, axes, inner deadzone, a 70-point trail (dim inside the inner
@@ -150,10 +159,9 @@ fn plot(ui: &mut Ui, stick: Stick, live: Option<Vec2>, dz: &Deadzone) {
             Stroke::new(1.0_f32, theme::DIM),
         );
     }
-    let dz_frac = f32::from(dz.begin) / 100.0;
     let n = trail.len() as f32;
     for (i, p) in trail.iter().enumerate() {
-        let color = if p.length() < dz_frac {
+        let color = if is_dim(*p, dz) {
             theme::DIM
         } else {
             theme::BRASS

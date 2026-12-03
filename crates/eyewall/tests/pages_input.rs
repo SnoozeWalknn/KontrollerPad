@@ -201,3 +201,27 @@ fn dpad_click_picks_quadrant() {
     assert_eq!(pages::dpad_button(b, c - Vec2::new(dx, 0.0)), Button::Left);
     assert_eq!(pages::dpad_button(b, c + Vec2::new(dx, 0.0)), Button::Right);
 }
+
+#[test]
+fn full_deflection_reaches_ring_and_is_not_dim() {
+    use eyewall::pages::sticks;
+    use gamesir_proto::profile::Deadzone;
+    let dz = Deadzone {
+        begin: 14,
+        end: 100,
+        anti_begin: 0,
+        anti_end: 100,
+    };
+    let right = sticks::live_point(127, 0);
+    assert!(
+        (right.length() - 1.0).abs() < 1e-3,
+        "full deflection at ring edge: {right:?}"
+    );
+    assert!(!sticks::is_dim(right, &dz));
+    let left = sticks::live_point(-128, 0);
+    assert!((left.x + 1.0).abs() < 1e-3);
+    assert!(
+        sticks::is_dim(sticks::live_point(5, 5), &dz),
+        "centre drift stays dim"
+    );
+}
