@@ -110,7 +110,8 @@ fn show_header(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
 
-                    show_profile_segmented(ui, model.active_bank(), msgs);
+                    let can_switch = model.connected() && !model.is_saving();
+                    show_profile_segmented(ui, model.active_bank(), can_switch, msgs);
 
                     ui.label(
                         RichText::new("Profile")
@@ -141,15 +142,26 @@ fn show_banners(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                             .color(theme::BRASS),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let can_switch = model.connected() && !model.is_saving();
+                        let text_color = if can_switch {
+                            theme::INK
+                        } else {
+                            Color32::from_rgba_unmultiplied(
+                                theme::DIM.r(),
+                                theme::DIM.g(),
+                                theme::DIM.b(),
+                                140,
+                            )
+                        };
                         let btn = egui::Button::new(
                             RichText::new("Back to last")
                                 .font(theme::plex(14.0))
-                                .color(theme::INK),
+                                .color(text_color),
                         )
                         .fill(theme::CAP)
                         .stroke(Stroke::new(1.0_f32, theme::SEAM))
                         .corner_radius(CornerRadius::same(6));
-                        if ui.add(btn).clicked() {
+                        if ui.add_enabled(can_switch, btn).clicked() && can_switch {
                             msgs.push(UiMsg::BackToLast);
                         }
                     });
@@ -212,70 +224,123 @@ fn show_footer(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                 Stroke::new(1.0_f32, theme::SEAM),
             );
 
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+            let full = ui.max_rect();
+            let revert_w = ghost_button_size(ui, "Revert").x;
+            let actions_w = SAVE_BUTTON_SIZE.x + 10.0 + revert_w;
+            let actions_left = (full.right() - actions_w).max(full.left());
+            let actions_rect = Rect::from_min_max(Pos2::new(actions_left, full.top()), full.max);
+            let left_right = (actions_left - 16.0).max(full.left());
+            let left_rect = Rect::from_min_max(full.min, Pos2::new(left_right, full.bottom()));
 
-                // Staged change count
-                let (count_text, count_color) = if staged_count == 1 {
-                    ("1 change".to_owned(), theme::SIGNAL)
-                } else if staged_count > 1 {
-                    (format!("{staged_count} changes"), theme::SIGNAL)
-                } else if is_saved {
-                    ("Saved".to_owned(), theme::OK)
-                } else {
-                    ("No unsaved changes".to_owned(), theme::DIM)
-                };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+                ui.set_clip_rect(left_rect);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
 
-                ui.label(
-                    RichText::new(count_text)
-                        .font(theme::chakra(16.0))
-                        .color(count_color),
-                );
+                    // Staged change count
+                    let (count_text, count_color) = if staged_count == 1 {
+                        ("1 change".to_owned(), theme::SIGNAL)
+                    } else if staged_count > 1 {
+                        (format!("{staged_count} changes"), theme::SIGNAL)
+                    } else if is_saved {
+                        ("Saved".to_owned(), theme::OK)
+                    } else {
+                        ("No unsaved changes".to_owned(), theme::DIM)
+                    };
 
-                // Middle area: save error notice, saved confirmation note, or staged chips
-                if let Some(err) = model.save_error() {
                     ui.label(
-                        RichText::new(err)
-                            .font(theme::plex(14.0))
-                            .color(theme::SIGNAL),
+                        RichText::new(count_text)
+                            .font(theme::chakra(16.0))
+                            .color(count_color),
                     );
-                    ui.label(
-                        RichText::new("Your changes are still staged.")
-                            .font(theme::plex(14.0))
-                            .color(theme::DIM),
-                    );
-                } else if staged_count == 0 && is_saved {
-                    ui.label(
-                        RichText::new(
-                            "Only your changes were written. Everything else on the controller is as it was.",
-                        )
-                        .font(theme::plex(14.0))
-                        .color(theme::DIM),
-                    );
-                } else if staged_count > 0 {
-                    let active = model.active_bank();
-                    let active_staged: Vec<_> = model
-                        .staged()
-                        .iter()
-                        .filter(|(sf, _)| match sf {
-                            StagedField::Profile(b, _) => *b == active,
-                            StagedField::Light(_) => true,
-                        })
-                        .collect();
-                    for (sf, sv) in active_staged.iter().take(MAX_TRAY_CHIPS) {
-                        staged_chip(ui, sf, sv);
-                    }
-                    if active_staged.len() > MAX_TRAY_CHIPS {
-                        let extra = active_staged.len() - MAX_TRAY_CHIPS;
-                        ui.label(
-                            RichText::new(format!("+{extra} more"))
-                                .font(theme::plex(13.5))
-                                .color(theme::DIM),
+
+                    // Middle area: constrained strictly to `left_rect` so actions are never crowded.
+                    if let Some(err) = model.save_error() {
+                        const STAGED_NOTICE: &str = "Your changes are still staged.";
+                        let notice_font = theme::plex(14.0);
+                        let notice_w = ui.fonts(|f| {
+                            f.layout_no_wrap(STAGED_NOTICE.to_owned(), notice_font.clone(), theme::DIM)
+                                .size()
+                                .x
+                        });
+                        let err_font = theme::plex(14.0);
+                        let err_natural_w = ui.fonts(|f| {
+                            f.layout_no_wrap(err.to_owned(), err_font.clone(), theme::SIGNAL)
+                                .size()
+                                .x
+                        });
+                        let err_max_w = (ui.available_width() - notice_w - 14.0).max(40.0);
+                        let err_w = err_natural_w.min(err_max_w);
+                        ui.add_sized(
+                            Vec2::new(err_w, ui.available_height()),
+                            egui::Label::new(
+                                RichText::new(err).font(err_font).color(theme::SIGNAL),
+                            )
+                            .truncate(),
                         );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(STAGED_NOTICE)
+                                    .font(notice_font)
+                                    .color(theme::DIM),
+                            )
+                            .truncate(),
+                        );
+                    } else if staged_count == 0 && is_saved {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Only your changes were written. Everything else on the controller is as it was.",
+                                )
+                                .font(theme::plex(14.0))
+                                .color(theme::DIM),
+                            )
+                            .truncate(),
+                        );
+                    } else if staged_count > 0 {
+                        let active = model.active_bank();
+                        let active_staged: Vec<_> = model
+                            .staged()
+                            .iter()
+                            .filter(|(sf, _)| match sf {
+                                StagedField::Profile(b, _) => *b == active,
+                                StagedField::Light(_) => true,
+                            })
+                            .collect();
+                        let more_reserve = 70.0_f32;
+                        let mut shown = 0usize;
+                        for (idx, (sf, sv)) in active_staged.iter().take(MAX_TRAY_CHIPS).enumerate()
+                        {
+                            let chip_w = staged_chip_width(ui, sf, sv);
+                            let remaining_after = active_staged.len().saturating_sub(idx + 1);
+                            let needed = if remaining_after > 0 {
+                                chip_w + 12.0 + more_reserve
+                            } else {
+                                chip_w
+                            };
+                            if needed > ui.available_width() {
+                                break;
+                            }
+                            staged_chip(ui, sf, sv);
+                            shown += 1;
+                        }
+                        if active_staged.len() > shown {
+                            let extra = active_staged.len() - shown;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("+{extra} more"))
+                                        .font(theme::plex(13.5))
+                                        .color(theme::DIM),
+                                )
+                                .truncate(),
+                            );
+                        }
                     }
-                }
+                });
+            });
 
-                // Right actions: Revert + primary Save button
+            // Right actions: Revert + primary Save button, reserved unconditionally.
+            ui.scope_builder(egui::UiBuilder::new().max_rect(actions_rect), |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
 
@@ -369,7 +434,6 @@ fn show_page_tabs(ui: &mut Ui, active_page: Page, msgs: &mut Vec<UiMsg>) {
     ];
 
     let font = theme::plex(15.0);
-    let gap = 28.0_f32;
     let widths: Vec<f32> = tab_labels
         .iter()
         .map(|(_, label)| {
@@ -380,10 +444,17 @@ fn show_page_tabs(ui: &mut Ui, active_page: Page, msgs: &mut Vec<UiMsg>) {
             })
         })
         .collect();
-    let total_width =
-        widths.iter().sum::<f32>() + gap * (tab_labels.len().saturating_sub(1) as f32);
     let rect = ui.max_rect();
-    let start_x = rect.left() + ((rect.width() - total_width) * 0.5).max(16.0);
+    let labels_width: f32 = widths.iter().sum();
+    let gap_count = tab_labels.len().saturating_sub(1) as f32;
+    let avail_width = (rect.width() - 32.0).max(0.0);
+    let gap = if gap_count > 0.0 {
+        ((avail_width - labels_width) / gap_count).clamp(8.0, 28.0)
+    } else {
+        0.0
+    };
+    let total_width = labels_width + gap * gap_count;
+    let start_x = rect.left() + ((rect.width() - total_width) * 0.5).max(8.0);
     let tab_height = 34.0;
     let top_y = rect.center().y - tab_height * 0.5;
 
@@ -513,7 +584,7 @@ fn srgb_premultiplied(rgb: [u8; 3], alpha: f32) -> Color32 {
     )
 }
 
-fn show_profile_segmented(ui: &mut Ui, active_bank: Bank, msgs: &mut Vec<UiMsg>) {
+fn show_profile_segmented(ui: &mut Ui, active_bank: Bank, enabled: bool, msgs: &mut Vec<UiMsg>) {
     let font = theme::plex(15.0);
     let items: [(&str, SwitchTarget); 5] = [
         ("1", SwitchTarget::Profile(Slot::new(1).expect("slot 1"))),
@@ -542,26 +613,33 @@ fn show_profile_segmented(ui: &mut Ui, active_bank: Bank, msgs: &mut Vec<UiMsg>)
     ui.painter()
         .rect_filled(seg_rect, CornerRadius::same(9), theme::DECK);
 
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let mut x = seg_rect.left() + PAD;
     let y = seg_rect.top() + PAD;
     for ((label, target), w) in items.into_iter().zip(widths) {
         let btn_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, BTN_HEIGHT));
-        let response = ui.interact(
-            btn_rect,
-            ui.id().with(("profile_seg", label)),
-            Sense::click(),
-        );
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let response = ui.interact(btn_rect, ui.id().with(("profile_seg", label)), sense);
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
 
         let active = active_bank == target.bank();
         let fill = if active {
             theme::SEAM
-        } else if response.hovered() {
+        } else if enabled && response.hovered() {
             theme::CAP
         } else {
             Color32::TRANSPARENT
         };
-        let text_color = if active || response.hovered() {
+        let text_color = if !enabled {
+            if active {
+                theme::DIM
+            } else {
+                Color32::from_rgba_unmultiplied(theme::DIM.r(), theme::DIM.g(), theme::DIM.b(), 140)
+            }
+        } else if active || response.hovered() {
             theme::INK
         } else {
             theme::DIM
@@ -579,17 +657,22 @@ fn show_profile_segmented(ui: &mut Ui, active_bank: Bank, msgs: &mut Vec<UiMsg>)
             text_color,
         );
 
-        if response.clicked() {
+        if enabled && response.clicked() {
             msgs.push(UiMsg::SwitchProfile(target));
         }
         x += w + GAP;
     }
 }
 
+fn ghost_button_size(ui: &Ui, label: &str) -> Vec2 {
+    let font = theme::plex(15.0);
+    let galley = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font, theme::DIM));
+    galley.size() + Vec2::new(36.0, 20.0)
+}
+
 fn ghost_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     let font = theme::plex(15.0);
-    let galley = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), theme::DIM));
-    let desired = galley.size() + Vec2::new(36.0, 20.0);
+    let desired = ghost_button_size(ui, label);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -738,16 +821,23 @@ fn paint_charging_bolt(ui: &mut Ui) {
             rect.top() + y * rect.height(),
         )
     };
-    let points = vec![
-        p(0.62, 0.0),
-        p(0.10, 0.56),
-        p(0.48, 0.56),
-        p(0.35, 1.0),
-        p(0.90, 0.42),
-        p(0.52, 0.42),
-    ];
-    ui.painter()
-        .add(Shape::convex_polygon(points, theme::OK, Stroke::NONE));
+    let upper = vec![p(0.64, 0.0), p(0.10, 0.56), p(0.56, 0.56)];
+    let lower = vec![p(0.36, 1.0), p(0.90, 0.44), p(0.44, 0.44)];
+    let painter = ui.painter();
+    painter.add(Shape::convex_polygon(upper, theme::OK, Stroke::NONE));
+    painter.add(Shape::convex_polygon(lower, theme::OK, Stroke::NONE));
+}
+
+fn staged_chip_width(ui: &Ui, field: &StagedField, value: &StagedValue) -> f32 {
+    let (k, v) = describe_staged(field, value);
+    let font = theme::plex(14.0);
+    let kw = ui.fonts(|f| f.layout_no_wrap(k, font.clone(), theme::DIM).size().x);
+    let vw = if v.is_empty() {
+        0.0
+    } else {
+        6.0 + ui.fonts(|f| f.layout_no_wrap(v, font, theme::INK).size().x)
+    };
+    kw + vw + 24.0
 }
 
 fn staged_chip(ui: &mut Ui, field: &StagedField, value: &StagedValue) {

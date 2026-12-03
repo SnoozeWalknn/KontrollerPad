@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::Vec2;
+use egui::{Vec2, accesskit::Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{Node, Queryable};
 use eyewall::demo;
 use eyewall::model::{AppModel, Page, UiMsg};
 use eyewall::shell;
@@ -12,10 +12,13 @@ use eyewall::theme;
 use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase};
 use gamesir_proto::bank::{Bank, Slot, SwitchTarget};
 use gamesir_proto::consts::{PROFILE_LEN, REPORT_LEN, REPORT_STATE};
-use gamesir_proto::profile::{Button, FieldId, Motor, Value};
+use gamesir_proto::profile::{
+    Analog, Audio, Button, Deadzone, Extend, FieldId, HairTrigger, Motor, Stick, Trigger, Value,
+};
 use gamesir_proto::session::SessionEvent;
 
 const TEST_WINDOW_SIZE: Vec2 = Vec2::new(1280.0, 800.0);
+const MIN_WINDOW_SIZE: Vec2 = Vec2::new(960.0, 640.0);
 
 fn slot(n: u8) -> Slot {
     Slot::new(n).expect("valid slot 1..=4")
@@ -85,7 +88,11 @@ impl ShellHarnessState {
 }
 
 fn build_harness(model: AppModel) -> Harness<'static, ShellHarnessState> {
-    let mut harness = Harness::builder().with_size(TEST_WINDOW_SIZE).build_state(
+    build_harness_with_size(model, TEST_WINDOW_SIZE)
+}
+
+fn build_harness_with_size(model: AppModel, size: Vec2) -> Harness<'static, ShellHarnessState> {
+    let mut harness = Harness::builder().with_size(size).build_state(
         |ctx, state: &mut ShellHarnessState| {
             if !state.installed {
                 theme::install(ctx);
@@ -99,6 +106,13 @@ fn build_harness(model: AppModel) -> Harness<'static, ShellHarnessState> {
     );
     harness.step();
     harness
+}
+
+fn bounds(node: Node<'_>) -> (f64, f64) {
+    let rect = node
+        .bounding_box()
+        .expect("widget must expose AccessKit bounding_box");
+    (rect.x0, rect.x1)
 }
 
 #[test]
@@ -324,4 +338,139 @@ fn demo_spawn_loads_all_six_banks_firmware_and_key_state() {
     let ks = key_state.expect("demo should emit initial KeyState");
     assert_eq!(ks.battery, 80);
     assert_eq!(ks.charge_state, 0);
+}
+
+#[test]
+fn page_tabs_fit_within_stage_at_min_width() {
+    let harness = build_harness_with_size(connected_model(), MIN_WINDOW_SIZE);
+    let stage_right = f64::from(MIN_WINDOW_SIZE.x) - 380.0;
+
+    let mut prev_right = 0.0_f64;
+    for page in Page::ALL {
+        let label = shell::page_label(page);
+        let (x0, x1) = bounds(harness.get_by_role_and_label(Role::Button, label));
+        assert!(
+            x0 >= 0.0 && x1 <= stage_right,
+            "tab {label:?} [{x0}..{x1}] overflowed stage [0..{stage_right}]"
+        );
+        assert!(
+            x0 >= prev_right,
+            "tab {label:?} overlapped previous tab (x0={x0} < prev_right={prev_right})"
+        );
+        prev_right = x1;
+    }
+}
+
+#[test]
+fn footer_actions_stay_in_viewport_at_min_width_with_chips_and_long_error() {
+    let mut model = connected_model();
+    model.on_ui(UiMsg::Edit(
+        FieldId::Extend(Extend::DpadDiagonalLock),
+        Value::Bool(true),
+    ));
+    model.on_ui(UiMsg::Edit(
+        FieldId::HairTrigger(Trigger::Left),
+        Value::HairTrigger(HairTrigger {
+            enabled: true,
+            mode: 1,
+            begin: 5,
+            end: 95,
+        }),
+    ));
+    model.on_ui(UiMsg::Edit(
+        FieldId::Deadzone(Analog::Stick(Stick::Left)),
+        Value::Deadzone(Deadzone {
+            begin: 12,
+            end: 96,
+            anti_begin: 0,
+            anti_end: 100,
+        }),
+    ));
+    model.on_ui(UiMsg::Edit(
+        FieldId::Audio(Audio::MicSensitivity),
+        Value::Byte(75),
+    ));
+
+    let mut harness = build_harness_with_size(model, MIN_WINDOW_SIZE);
+    let viewport_w = f64::from(MIN_WINDOW_SIZE.x);
+
+    let (count_x0, count_x1) = bounds(harness.get_by_label("4 changes"));
+    let (rev_x0, rev_x1) = bounds(harness.get_by_label("Revert"));
+    let (save_x0, save_x1) = bounds(harness.get_by_label("Save to Profile 1"));
+
+    assert!(count_x0 >= 0.0 && count_x1 <= rev_x0);
+    assert!(
+        rev_x0 >= 0.0 && rev_x1 <= save_x0,
+        "Revert [{rev_x0}..{rev_x1}] overlapped Save [{save_x0}..{save_x1}]"
+    );
+    assert!(
+        save_x1 <= viewport_w,
+        "Save [{save_x0}..{save_x1}] clipped past viewport {viewport_w}"
+    );
+
+    // Long save_error must also never overlap or push Revert/Save off-screen.
+    let long_err = "verification failed for bank 1: pad bytes differed across multiple chunks while writing profile image";
+    harness
+        .state_mut()
+        .model
+        .on_device(DeviceEvent::SaveProgress {
+            bank: Bank::Profile(slot(1)),
+            phase: SavePhase::Failed(long_err.to_owned()),
+        });
+    harness.step();
+
+    let (notice_x0, notice_x1) = bounds(harness.get_by_label("Your changes are still staged."));
+    let (rev_x0, rev_x1) = bounds(harness.get_by_label("Revert"));
+    let (save_x0, save_x1) = bounds(harness.get_by_label("Save failed"));
+
+    assert!(
+        notice_x0 >= 0.0 && notice_x1 <= rev_x0,
+        "staged notice [{notice_x0}..{notice_x1}] overlapped Revert [{rev_x0}..{rev_x1}]"
+    );
+    assert!(
+        rev_x0 >= 0.0 && rev_x1 <= save_x0 && save_x1 <= viewport_w,
+        "footer actions out of bounds: Revert [{rev_x0}..{rev_x1}], Save [{save_x0}..{save_x1}], viewport {viewport_w}"
+    );
+}
+
+#[test]
+fn profile_switcher_and_back_to_last_disabled_when_disconnected_or_saving() {
+    // 1. Disconnected on Shift: neither Profile 2 nor Back to last emits any UiMsg.
+    let mut disconnected = connected_model();
+    disconnected.on_ui(UiMsg::SwitchProfile(SwitchTarget::Shift));
+    disconnected.on_device(DeviceEvent::Disconnected);
+    let mut harness = build_harness(disconnected);
+    harness.state_mut().emitted.clear();
+
+    assert!(harness.get_by_label("2").is_disabled());
+    assert!(harness.get_by_label("Back to last").is_disabled());
+    harness.get_by_label("2").click();
+    harness.get_by_label("Back to last").click();
+    harness.step();
+    assert!(
+        harness.state().emitted.is_empty(),
+        "disconnected switcher/Back to last must emit no UiMsg, got {:?}",
+        harness.state().emitted
+    );
+
+    // 2. Connected but actively saving on Shift: still disabled and emits no UiMsg.
+    let mut saving = connected_model();
+    saving.on_ui(UiMsg::SwitchProfile(SwitchTarget::Shift));
+    saving.on_device(DeviceEvent::SaveProgress {
+        bank: Bank::Shift,
+        phase: SavePhase::Writing(0.5),
+    });
+    let mut harness = build_harness(saving);
+    harness.state_mut().emitted.clear();
+
+    assert!(harness.get_by_label("2").is_disabled());
+    assert!(harness.get_by_label("Back to last").is_disabled());
+    harness.get_by_label("2").click();
+    harness.get_by_label("Back to last").click();
+    harness.step();
+    assert!(
+        harness.state().emitted.is_empty(),
+        "switcher/Back to last while saving must emit no UiMsg, got {:?}",
+        harness.state().emitted
+    );
 }
