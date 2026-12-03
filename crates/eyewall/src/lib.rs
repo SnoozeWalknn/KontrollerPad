@@ -1,3 +1,6 @@
-//! Pure application state and shared modules for the `eyewall` configurator.
+//! Pure application state, theme, shell layout, and demo backend for the `eyewall` configurator.
 
+pub mod demo;
 pub mod model;
+pub mod shell;
+pub mod theme;

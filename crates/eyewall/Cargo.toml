@@ -10,5 +10,10 @@ name = "eyewall"
 path = "src/main.rs"
 
 [dependencies]
-gamesir-proto = { path = "../gamesir-proto" }
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
+egui = { version = "0.31", default-features = false, features = ["accesskit"] }
+gamesir-proto = { path = "../gamesir-proto", features = ["fake-pad"] }
 gamesir-hid = { path = "../gamesir-hid" }
+
+[dev-dependencies]
+egui_kittest = "0.31"
