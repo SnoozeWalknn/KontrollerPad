@@ -9,13 +9,37 @@ use super::sticks::curve_editor;
 use super::{heading, is_staged, local, para, pct_slider, section_label, segmented, set_local};
 use crate::model::{AppModel, UiMsg};
 
-/// `activateBehavior` values (renderer `activateBehaviorOptions`).
-const ACTIVATION: [&str; 3] = ["Off", "Hold", "Toggle"];
-/// `orientation` values (renderer `orientationOptions`: Yaw, Roll, Combine).
+/// `activateBehavior` values (C2 renderer module 1742 `activateBehaviorOptions`: Off, by button,
+/// by toggle, always).
+const ACTIVATION: [&str; 4] = ["Off", "Hold", "Toggle", "Always"];
+const ACTIVATE_ALWAYS: u8 = 3;
+/// `orientation` values (module 1742 `orientationOptions`: Yaw, Roll, Combine). Tilt uses
+/// `orientationOptionsWithoutCombine`, the first two.
 const AXIS: [&str; 3] = ["Yaw", "Roll", "Both"];
-/// Trigger keys offered here; any other stored key (including none) shows as a read-only extra
-/// segment.
-const KEYS: [&str; 6] = ["LB", "RB", "LT", "RT", "L3", "R3"];
+/// Module 1742 `activateKeys` (19 keys, default `CIR`), as (label, official name). A stored key
+/// outside this list shows as a read-only extra segment.
+const KEYS: [(&str, &str); 19] = [
+    ("Up", "Up"),
+    ("Left", "Left"),
+    ("Down", "Under"),
+    ("Right", "Right"),
+    ("LB", "L1"),
+    ("LT", "L2"),
+    ("L3", "L3"),
+    ("L4", "FL1"),
+    ("RB", "R1"),
+    ("RT", "R2"),
+    ("R3", "R3"),
+    ("R4", "FR1"),
+    ("A", "CRO"),
+    ("B", "CIR"),
+    ("X", "SQU"),
+    ("Y", "TRI"),
+    ("Select", "Sel"),
+    ("Start", "Sta"),
+    ("Nothing", "NC"),
+];
+const KEYS_PER_ROW: usize = 5;
 /// `outputType` values (renderer `outputTypeOptions`); 3 (Wheel) is shown but not offered.
 const OUTPUTS: [(&str, u8); 3] = [("Left stick", 1), ("Right stick", 2), ("Mouse", 4)];
 const WHEEL: u8 = 3;
@@ -47,11 +71,8 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
     msgs
 }
 
-fn key_code(name: &str) -> KeyCode {
-    TARGETS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map_or(KeyCode(255), |(_, c)| *c)
+fn key_code(js: &str) -> KeyCode {
+    KeyCode::from_name(js).unwrap_or(KeyCode(255))
 }
 
 fn body(ui: &mut Ui, model: &AppModel, kind: MotionKind, msgs: &mut Vec<UiMsg>) {
@@ -67,36 +88,36 @@ fn body(ui: &mut Ui, model: &AppModel, kind: MotionKind, msgs: &mut Vec<UiMsg>) 
     let at = (usize::from(a) < ACTIVATION.len()).then_some(usize::from(a));
     if let Some(i) = segmented(ui, &id("act"), &ACTIVATION, at) {
         msgs.push(UiMsg::Edit(act, Value::Byte(i as u8)));
+        // Official `specialProcess`: only one of Aim and Tilt may be active.
+        let other = match kind {
+            MotionKind::Aim => MotionKind::Tilt,
+            MotionKind::Tilt => MotionKind::Aim,
+        };
+        let other_act = FieldId::MotionActivation(other);
+        if i > 0 && !matches!(get(other_act), Some(Value::Byte(0))) {
+            msgs.push(UiMsg::Edit(other_act, Value::Byte(0)));
+        }
     }
 
-    if a != 0 {
+    if a != 0 && a != ACTIVATE_ALWAYS {
         section_label(ui, "Held or toggled with");
         let key = FieldId::MotionKey(kind);
-        if let Some(Value::Key(code)) = get(key) {
-            let mut names: Vec<String> = KEYS.iter().map(|s| (*s).to_owned()).collect();
-            let mut at = KEYS.iter().position(|n| key_code(n) == code);
-            if at.is_none() {
-                let other = TARGETS
-                    .iter()
-                    .find(|(_, c)| *c == code)
-                    .map_or_else(|| format!("Key {}", code.0), |(n, _)| (*n).to_owned());
-                names.push(other);
-                at = Some(KEYS.len());
-            }
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            if let Some(i) = segmented(ui, &id("key"), &names, at)
-                && let Some(name) = KEYS.get(i)
-            {
-                msgs.push(UiMsg::Edit(key, Value::Key(key_code(name))));
-            }
+        if let Some(Value::Key(code)) = get(key)
+            && let Some(code) = key_grid(ui, &id("key"), code)
+        {
+            msgs.push(UiMsg::Edit(key, Value::Key(code)));
         }
     }
 
     section_label(ui, "Axis");
     let axis = FieldId::MotionOrientation(kind);
+    let axes = match kind {
+        MotionKind::Aim => &AXIS[..],
+        MotionKind::Tilt => &AXIS[..2],
+    };
     if let Some(Value::Byte(o)) = get(axis) {
-        let at = (usize::from(o) < AXIS.len()).then_some(usize::from(o));
-        if let Some(i) = segmented(ui, &id("axis"), &AXIS, at) {
+        let at = (usize::from(o) < axes.len()).then_some(usize::from(o));
+        if let Some(i) = segmented(ui, &id("axis"), axes, at) {
             msgs.push(UiMsg::Edit(axis, Value::Byte(i as u8)));
         }
     }
@@ -156,4 +177,29 @@ fn body(ui: &mut Ui, model: &AppModel, kind: MotionKind, msgs: &mut Vec<UiMsg>) 
             ));
         }
     }
+}
+
+/// The official key list in rows of five; returns a newly picked key.
+fn key_grid(ui: &mut Ui, id: &str, code: KeyCode) -> Option<KeyCode> {
+    let at = KEYS.iter().position(|(_, js)| key_code(js) == code);
+    let mut picked = None;
+    for (row, chunk) in KEYS.chunks(KEYS_PER_ROW).enumerate() {
+        let names: Vec<&str> = chunk.iter().map(|(n, _)| *n).collect();
+        let base = row * KEYS_PER_ROW;
+        let current = at
+            .filter(|i| (base..base + chunk.len()).contains(i))
+            .map(|i| i - base);
+        if let Some(i) = segmented(ui, &format!("{id}.{row}"), &names, current) {
+            picked = Some(key_code(chunk[i].1));
+        }
+        ui.add_space(6.0);
+    }
+    if at.is_none() {
+        let other = TARGETS
+            .iter()
+            .find(|(_, c)| *c == code)
+            .map_or_else(|| format!("Key {}", code.0), |(n, _)| (*n).to_owned());
+        segmented(ui, &format!("{id}.other"), &[other.as_str()], Some(0));
+    }
+    picked
 }

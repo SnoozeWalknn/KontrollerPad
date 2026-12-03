@@ -11,13 +11,8 @@ use super::{ghost_button, heading, local, para, section_label, segmented, set_lo
 use crate::model::{AppModel, UiMsg, bank_label};
 use crate::theme;
 
-/// `reportRate` gears (renderer `reportRateList`).
-const RATES: [(&str, u8); 4] = [
-    ("250 Hz", 0),
-    ("1000 Hz", 2),
-    ("4000 Hz", 4),
-    ("8000 Hz", 5),
-];
+/// `reportRate` gears of the C2 `MainInfo` (renderer module 1700 `reportRateList`).
+const RATES: [(&str, u8); 3] = [("250 Hz", 0), ("500 Hz", 1), ("1000 Hz", 2)];
 /// How often the backups list is re-read from disk, in seconds.
 const RESCAN_SECS: f64 = 2.0;
 

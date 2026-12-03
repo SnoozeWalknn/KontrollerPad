@@ -11,6 +11,7 @@ use eyewall::theme;
 use gamesir_hid::{BackupDir, Command, DeviceEvent, PadInfo};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::consts::{LIGHT_LEN, PROFILE_LEN, REPORT_LEN, REPORT_STATE};
+use gamesir_proto::profile::{Extend, FieldId, KeyCode, MotionKind, Value};
 use gamesir_proto::session::SessionEvent;
 
 fn key_report() -> Vec<u8> {
@@ -199,4 +200,62 @@ fn settings_restore_sends_the_backup() {
     let sent = h.state().cmds.contains(&Command::Restore(file.clone()));
     std::fs::remove_dir_all(&root).unwrap();
     assert!(sent);
+}
+
+fn effective(h: &Harness<'static, State>, field: FieldId) -> Option<Value> {
+    let m = &h.state().model;
+    m.effective_value(m.active_bank(), field)
+}
+
+#[test]
+fn settings_offers_the_c2_report_rates() {
+    let mut h = harness(connected_model(vec![0u8; PROFILE_LEN]), Page::Settings);
+    assert!(h.query_by_label("4000 Hz").is_none());
+    assert!(h.query_by_label("8000 Hz").is_none());
+    h.get_by_role_and_label(Role::Button, "500 Hz").click();
+    h.run_steps(2);
+    assert_eq!(
+        effective(&h, FieldId::Extend(Extend::ReportRate)),
+        Some(Value::Byte(1))
+    );
+}
+
+#[test]
+fn motion_activation_turns_the_other_mode_off() {
+    let mut model = connected_model(vec![0u8; PROFILE_LEN]);
+    let tilt = FieldId::MotionActivation(MotionKind::Tilt);
+    model.on_ui(UiMsg::Edit(tilt, Value::Byte(2)));
+    let mut h = harness(model, Page::Motion);
+    h.get_by_role_and_label(Role::Button, "Hold").click();
+    h.run_steps(2);
+    let aim = FieldId::MotionActivation(MotionKind::Aim);
+    assert_eq!(effective(&h, aim), Some(Value::Byte(1)));
+    assert_eq!(effective(&h, tilt), Some(Value::Byte(0)));
+}
+
+#[test]
+fn motion_key_row_offers_b_and_hides_for_always() {
+    let mut model = connected_model(vec![0u8; PROFILE_LEN]);
+    let aim = FieldId::MotionActivation(MotionKind::Aim);
+    model.on_ui(UiMsg::Edit(aim, Value::Byte(1)));
+    let mut h = harness(model, Page::Motion);
+    h.get_by_role_and_label(Role::Button, "B").click();
+    h.run_steps(2);
+    assert_eq!(
+        effective(&h, FieldId::MotionKey(MotionKind::Aim)),
+        Some(Value::Key(KeyCode::from_name("CIR").unwrap()))
+    );
+    h.get_by_role_and_label(Role::Button, "Always").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Held or toggled with").is_none());
+    assert!(h.query_by_label("Both").is_some(), "Aim keeps Combine");
+}
+
+#[test]
+fn tilt_axis_has_no_combine() {
+    let mut h = harness(connected_model(vec![0u8; PROFILE_LEN]), Page::Motion);
+    h.get_by_role_and_label(Role::Button, "Tilt").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Roll").is_some());
+    assert!(h.query_by_label("Both").is_none());
 }
