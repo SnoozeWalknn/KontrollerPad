@@ -132,8 +132,8 @@ const KEYS_START: usize = 64;
 const KEY_LEN: usize = 7;
 const PADDLES_START: usize = KEYS_START + 16 * KEY_LEN;
 const PADDLE_LEN: usize = 159;
-const TRIGGERS_START: usize = PADDLES_START + 2 * PADDLE_LEN;
-const TRIGGER_LEN: usize = 28;
+pub(super) const TRIGGERS_START: usize = PADDLES_START + 2 * PADDLE_LEN;
+pub(super) const TRIGGER_LEN: usize = 28;
 /// The macro block of a paddle packet: everything after its first 7 bytes.
 const MACRO_OFFSET: usize = 7;
 

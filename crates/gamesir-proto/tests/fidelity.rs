@@ -6,7 +6,8 @@ use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::commands::Paddle;
 use gamesir_proto::image::Image;
 use gamesir_proto::profile::{
-    Audio, Button, Extend, FieldId, KeyCode, Macro, MacroStep, Motor, Profile, Value,
+    Analog, Audio, Button, Curve, CurvePoint, Deadzone, Extend, FieldId, KeyCode, Macro, MacroStep,
+    MotionKind, Motor, Output, Profile, Stick, Trigger, Value, Wheel,
 };
 use support::{bases, range_bytes, records, to_value};
 
@@ -34,7 +35,7 @@ fn apply_touches_only_field_ranges() {
     let bases = bases();
     for r in records(&bases) {
         let base = &bases[r.base].img;
-        let ours = Profile::apply(base, &[(r.field, to_value(r.field, &r.js_set))]);
+        let ours = Profile::apply(base, &[(r.field, to_value(r.field, &r.js_set, base))]);
         let owned = range_bytes(r.field);
         let outside: Vec<usize> = changed(base, &ours)
             .into_iter()
@@ -213,4 +214,240 @@ fn macro_block_survives_other_edits() {
     );
     let img = Profile::apply(&base, &[(FieldId::KeyTurbo(Button::L4), Value::Turbo(3))]);
     assert_eq!(img.bytes()[183..335], base.bytes()[183..335]);
+}
+
+// Byte offsets of the analog packets: the left stick at 550, the L2 trigger at 494, Aim motion at 614.
+const STICK_EN: usize = 550;
+const STICK_SQUARE: usize = 551;
+const STICK_DEAD_EN: usize = 552;
+const STICK_LINEAR_EN: usize = 557;
+const STICK_POINTS: std::ops::Range<usize> = 562..568;
+const STICK_MAP_EN: usize = 570;
+const L2_DEAD_EN: usize = 496;
+const L2_QUICK: usize = 506;
+const L2_LINEAR_EN: usize = 509;
+const AIM_KEY: usize = 615;
+const AIM_AXIS: usize = 616;
+const AIM_DEAD_EN: usize = 617;
+const AIM_LINEAR_EN: usize = 622;
+const AIM_MAP_EN: usize = 635;
+
+const LEFT: Analog = Analog::Stick(Stick::Left);
+
+fn left_motor(level: u8) -> (FieldId, Value) {
+    (FieldId::Motor(Motor::Left), Value::Motor(level))
+}
+
+// `fromModel` re-encodes curve points through percent of the deadzone (`l`/`d`, `y`/`S`, prettified
+// 5354-5364, 5536-5547) and writes the fixed end points 0 and 255, on every save.
+#[test]
+fn untouched_curve_does_not_drift() {
+    // Pad bank 1, left stick: dead 7..100, points (41,41) (129,128) (214,214); JS writes 42/128/215.
+    let base = with(&pad_bank_1(), &[(560, 3), (569, 250)]);
+    let img = Profile::apply(&base, &[left_motor(50)]);
+    assert_eq!(img.bytes()[494..], base.bytes()[494..]);
+
+    // Moving only the anti-deadzone re-encodes the y bytes; the x bytes stay as stored.
+    let Value::Deadzone(dz) = Profile::decode(&base).get(FieldId::Deadzone(LEFT)) else {
+        panic!("not a deadzone")
+    };
+    let edit = Deadzone {
+        anti_begin: 20,
+        ..dz
+    };
+    let img = Profile::apply(&base, &[(FieldId::Deadzone(LEFT), Value::Deadzone(edit))]);
+    for i in [562, 564, 566, 560, 561, 568, 569] {
+        assert_eq!(img.bytes()[i], base.bytes()[i], "byte {i}");
+    }
+    assert_ne!(img.bytes()[563], base.bytes()[563]);
+}
+
+// `I`, `m`, `h`, `E` and `v` set `stick_en`, `dead_en`, `linear_module_en` and `map_en` on every save, and
+// a disabled module's bytes are replaced by the app's defaults (prettified 5314-5398, 5508-5565, 5623-5648).
+#[test]
+fn disabled_flags_stay_disabled() {
+    let off = [
+        STICK_EN,
+        STICK_DEAD_EN,
+        STICK_LINEAR_EN,
+        STICK_MAP_EN,
+        L2_DEAD_EN,
+        L2_LINEAR_EN,
+        AIM_DEAD_EN,
+        AIM_LINEAR_EN,
+        AIM_MAP_EN,
+    ];
+    // Point 1 and point 5 hold what a disabled curve left there.
+    let mut patch: Vec<(usize, u8)> = off.iter().map(|&i| (i, 0)).collect();
+    patch.extend([(560, 3), (561, 4), (568, 250), (569, 251)]);
+    let base = with(&pad_bank_1(), &patch);
+    let img = Profile::apply(&base, &[left_motor(50)]);
+    for i in off {
+        assert_eq!(img.bytes()[i], 0, "byte {i}");
+    }
+
+    // Shown as the official defaults.
+    let profile = Profile::decode(&base);
+    assert_eq!(
+        profile.get(FieldId::StickRaw(Stick::Left)),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        profile.get(FieldId::Deadzone(Analog::Trigger(Trigger::Left))),
+        Value::Deadzone(Deadzone {
+            begin: 5,
+            end: 100,
+            anti_begin: 0,
+            anti_end: 100
+        })
+    );
+    let Value::Output(out) = profile.get(FieldId::MotionOutput(MotionKind::Aim)) else {
+        panic!("not an output")
+    };
+    assert_eq!((out.kind, out.axis_ratio, out.mouse_dpi), (1, 50, 50));
+
+    // A deadzone edit enables the deadzone; a disabled curve stays disabled and untouched.
+    let dz = Deadzone {
+        begin: 20,
+        end: 80,
+        anti_begin: 0,
+        anti_end: 100,
+    };
+    let img = Profile::apply(&base, &[(FieldId::Deadzone(LEFT), Value::Deadzone(dz))]);
+    assert_eq!(img.bytes()[552..557], [1, 20, 80, 0, 100]);
+    assert_eq!(img.bytes()[557..570], base.bytes()[557..570]);
+
+    // A curve edit enables the curve and writes its fixed end points.
+    let curve = Curve {
+        kind: 1,
+        curvature: 60,
+        points: [
+            CurvePoint { x: 10, y: 20 },
+            CurvePoint { x: 30, y: 40 },
+            CurvePoint { x: 50, y: 60 },
+        ],
+    };
+    let img = Profile::apply(&base, &[(FieldId::Curve(LEFT), Value::Curve(curve))]);
+    assert_eq!(
+        img.bytes()[557..570],
+        [1, 1, 60, 0, 0, 10, 20, 30, 40, 50, 60, 255, 255]
+    );
+    assert_eq!(img.bytes()[STICK_DEAD_EN], 0);
+}
+
+// `v` writes `active_axis` from `orientation` alone; `g` reads a byte with neither bit 0 nor bit 1 set as
+// that raw number, so 0 becomes orientation 0 and is saved as 2 (prettified 5493-5507, 5632-5648).
+#[test]
+fn motion_axis_survives_other_edits() {
+    let base = with(&pad_bank_1(), &[(AIM_AXIS, 0)]);
+    let field = FieldId::MotionOrientation(MotionKind::Aim);
+    assert_eq!(Profile::decode(&base).get(field), Value::Byte(0));
+    let img = Profile::apply(&base, &[left_motor(50)]);
+    assert_eq!(img.bytes()[AIM_AXIS], 0);
+    // Editing the orientation writes what the official app writes for it.
+    let img = Profile::apply(&base, &[(field, Value::Byte(0))]);
+    assert_eq!(img.bytes()[AIM_AXIS], 2);
+    let img = Profile::apply(&base, &[(field, Value::Byte(9))]);
+    assert_eq!(img.bytes()[AIM_AXIS], 0);
+}
+
+// `rawEnabled` is read as `stick_square != 0`, the flips from bit 0, the hair-trigger status from bits 7,
+// 0 and 1; every save writes them back normalized (prettified 5373-5386, 5466-5477, 5552-5553, 5615-5621).
+#[test]
+fn analog_flag_bytes_survive_other_edits() {
+    let base = with(
+        &pad_bank_1(),
+        &[(STICK_SQUARE, 7), (571, 0xfe), (572, 3), (L2_QUICK, 0x83)],
+    );
+    let profile = Profile::decode(&base);
+    assert_eq!(
+        profile.get(FieldId::StickRaw(Stick::Left)),
+        Value::Bool(true)
+    );
+    let Value::Output(out) = profile.get(FieldId::StickOutput(Stick::Left)) else {
+        panic!("not an output")
+    };
+    assert_eq!((out.invert_x, out.invert_y), (false, true));
+    let img = Profile::apply(&base, &[left_motor(50)]);
+    assert_eq!(img.bytes()[STICK_SQUARE], 7);
+    assert_eq!(img.bytes()[571..573], [0xfe, 3]);
+    assert_eq!(img.bytes()[L2_QUICK], 0x83);
+}
+
+// `Pn.getButtonKey` drops codes it does not know, so every save writes them as 0 (prettified 5387-5394,
+// 5500, 5554-5562, 5634).
+#[test]
+fn unknown_analog_codes_survive_other_edits() {
+    let base = with(&pad_bank_1(), &[(577, 0x20), (AIM_KEY, 0x21)]);
+    let profile = Profile::decode(&base);
+    let Value::Output(out) = profile.get(FieldId::StickOutput(Stick::Left)) else {
+        panic!("not an output")
+    };
+    assert_eq!(out.wheel.up, KeyCode(0x20));
+    assert_eq!(
+        profile.get(FieldId::MotionKey(MotionKind::Aim)),
+        Value::Key(KeyCode(0x21))
+    );
+    let img = Profile::apply(&base, &[left_motor(50)]);
+    assert_eq!(img.bytes()[577], 0x20);
+    assert_eq!(img.bytes()[AIM_KEY], 0x21);
+}
+
+// `P` (prettified 5542-5547) encodes a point outside the new deadzone as a number outside 0..=255, and an
+// empty range as `Infinity` or `NaN` (written as 0 by `formatBytes`).
+#[test]
+fn curve_points_clamp_to_the_deadzone() {
+    let base = pad_bank_1();
+    let narrow = Deadzone {
+        begin: 30,
+        end: 60,
+        anti_begin: 30,
+        anti_end: 60,
+    };
+    let img = Profile::apply(&base, &[(FieldId::Deadzone(LEFT), Value::Deadzone(narrow))]);
+    // Pad bank 1's points show as (22, 16) (54, 50) (85, 84): below, inside and above 30..60.
+    assert_eq!(img.bytes()[STICK_POINTS], [0, 0, 204, 170, 255, 255]);
+
+    let empty = Deadzone {
+        begin: 40,
+        end: 40,
+        anti_begin: 0,
+        anti_end: 100,
+    };
+    let img = Profile::apply(&base, &[(FieldId::Deadzone(LEFT), Value::Deadzone(empty))]);
+    assert_eq!(img.bytes()[562], 0, "Infinity");
+    assert_eq!(img.bytes()[564], 255, "Infinity");
+    assert_eq!(
+        CurvePoint::from_percent(40, 0, &empty),
+        CurvePoint { x: 0, y: 0 },
+        "NaN"
+    );
+}
+
+// Values a user can set never panic.
+#[test]
+fn any_output_value_encodes() {
+    let out = Output {
+        kind: 255,
+        invert_x: true,
+        invert_y: true,
+        cross: 255,
+        axis_ratio: 255,
+        mouse_dpi: 255,
+        wheel: Wheel {
+            center: KeyCode(0xfe),
+            up: KeyCode(0),
+            down: KeyCode(0),
+            left: KeyCode(0),
+            right: KeyCode(0),
+        },
+    };
+    let img = Profile::apply(
+        &pad_bank_1(),
+        &[(FieldId::MotionOutput(MotionKind::Tilt), Value::Output(out))],
+    );
+    assert_eq!(
+        img.bytes()[668..680],
+        [1, 1, 1, 255, 255, 255, 255, 0, 0, 0, 0, 0xfe]
+    );
 }

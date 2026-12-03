@@ -6,16 +6,20 @@ use std::collections::HashMap;
 
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::image::Image;
-use gamesir_proto::profile::{FieldId, KeyCode, Macro, MacroStep, Value};
+use gamesir_proto::profile::{
+    Analog, Curve, CurvePoint, Deadzone, FieldId, HairTrigger, KeyCode, Macro, MacroStep, Output,
+    Profile, Value, Wheel,
+};
 use serde_json::{Value as Json, json};
 
-const FAMILIES: [&str; 6] = [
+const FAMILIES: [&str; 7] = [
     include_str!("../fixtures/fields/name.json"),
     include_str!("../fixtures/fields/motor.json"),
     include_str!("../fixtures/fields/audio.json"),
     include_str!("../fixtures/fields/extend.json"),
     include_str!("../fixtures/fields/keys.json"),
     include_str!("../fixtures/fields/macro.json"),
+    include_str!("../fixtures/fields/analog.json"),
 ];
 
 pub struct Base {
@@ -123,9 +127,72 @@ fn code(name: &Json) -> KeyCode {
     KeyCode::from_name(name.as_str().unwrap()).unwrap_or(KeyCode::NONE)
 }
 
-/// The `Value` that edits `field` the way setting `js` in the official app profile does.
-pub fn to_value(field: FieldId, js: &Json) -> Value {
+fn bool_of(j: &Json) -> bool {
+    j.as_bool().unwrap()
+}
+
+/// `deadzone` of an official app profile.
+fn deadzone(js: &Json) -> Deadzone {
+    Deadzone {
+        begin: byte(&js["beginDeadzone"]),
+        end: byte(&js["endDeadzone"]),
+        anti_begin: byte(&js["beginAntiDeadzone"]),
+        anti_end: byte(&js["endAntiDeadzone"]),
+    }
+}
+
+/// The analog input whose curve points `field`'s value is relative to.
+fn curve_of(field: FieldId) -> Option<Analog> {
     match field {
+        FieldId::Curve(a) => Some(a),
+        _ => None,
+    }
+}
+
+/// The `Value` that edits `field` of `base` the way setting `js` in the official app profile does.
+pub fn to_value(field: FieldId, js: &Json, base: &Image) -> Value {
+    match field {
+        // Points are set in percent of the deadzone the official app shows for `base`.
+        FieldId::Curve(a) => {
+            let Value::Deadzone(dz) = Profile::decode(base).get(FieldId::Deadzone(a)) else {
+                panic!("not a deadzone")
+            };
+            let p = |i: usize| {
+                let pt = &js["points"][i];
+                CurvePoint::from_percent(byte(&pt["x"]), byte(&pt["y"]), &dz)
+            };
+            Value::Curve(Curve {
+                kind: byte(&js["type"]),
+                curvature: byte(&js["curvature"]),
+                points: [p(0), p(1), p(2)],
+            })
+        }
+        FieldId::Deadzone(_) => Value::Deadzone(deadzone(js)),
+        FieldId::HairTrigger(_) => Value::HairTrigger(HairTrigger {
+            enabled: bool_of(&js["enabled"]),
+            mode: byte(&js["mode"]),
+            begin: byte(&js["beginRange"]),
+            end: byte(&js["endRange"]),
+        }),
+        FieldId::StickOutput(_) | FieldId::MotionOutput(_) => {
+            let w = &js["wheelMapping"];
+            Value::Output(Output {
+                kind: byte(&js["outputType"]),
+                invert_x: bool_of(&js["reverseHorizontal"]),
+                invert_y: bool_of(&js["reverseVertical"]),
+                cross: byte(&js["cross"]),
+                axis_ratio: byte(&js["axisRatio"]),
+                mouse_dpi: byte(&js["mouseDpi"]),
+                wheel: Wheel {
+                    center: code(&w["outline"]),
+                    up: code(&w["up"]),
+                    down: code(&w["under"]),
+                    left: code(&w["left"]),
+                    right: code(&w["right"]),
+                },
+            })
+        }
+        FieldId::MotionKey(_) => Value::Key(code(js)),
         FieldId::Name => Value::Name(js.as_str().unwrap().to_owned()),
         // The app holds a level 0..=4; `D` (prettified 5649) writes 25 per level.
         FieldId::Motor(_) => Value::Motor(byte(js) * 25),
@@ -153,7 +220,29 @@ pub fn to_value(field: FieldId, js: &Json) -> Value {
     }
 }
 
-/// How the official app displays `value` (its `vn.parseRawProfileToAppProfile` view).
+/// How the official app displays `field` of `profile`. Curve points show in percent of the deadzone.
+pub fn js_get(profile: &Profile, field: FieldId) -> Json {
+    let value = profile.get(field);
+    match (curve_of(field), &value) {
+        (Some(a), Value::Curve(c)) => {
+            let Value::Deadzone(dz) = profile.get(FieldId::Deadzone(a)) else {
+                panic!("not a deadzone")
+            };
+            json!({
+                "type": c.kind,
+                "curvature": c.curvature,
+                "points": c.points.iter().map(|p| {
+                    let (x, y) = p.percent(&dz);
+                    json!({ "x": x, "y": y })
+                }).collect::<Vec<_>>(),
+            })
+        }
+        _ => js_view(&value),
+    }
+}
+
+/// How the official app displays `value` (its `vn.parseRawProfileToAppProfile` view). Curves need the
+/// deadzone: use `js_get`.
 pub fn js_view(value: &Value) -> Json {
     let name = |k: KeyCode| k.name().unwrap_or("");
     match value {
@@ -181,6 +270,35 @@ pub fn js_view(value: &Value) -> Json {
                 "delay": if i == 29 { Json::Null } else { json!(s.delay) },
             })).collect::<Vec<_>>(),
         }),
+        Value::Key(k) => json!(name(*k)),
+        Value::Deadzone(d) => json!({
+            "beginDeadzone": d.begin,
+            "endDeadzone": d.end,
+            "beginAntiDeadzone": d.anti_begin,
+            "endAntiDeadzone": d.anti_end,
+        }),
+        Value::HairTrigger(h) => json!({
+            "enabled": h.enabled,
+            "mode": h.mode,
+            "beginRange": h.begin,
+            "endRange": h.end,
+        }),
+        Value::Output(o) => json!({
+            "outputType": o.kind,
+            "reverseHorizontal": o.invert_x,
+            "reverseVertical": o.invert_y,
+            "cross": o.cross,
+            "axisRatio": o.axis_ratio,
+            "mouseDpi": o.mouse_dpi,
+            "wheelMapping": {
+                "outline": name(o.wheel.center),
+                "up": name(o.wheel.up),
+                "under": name(o.wheel.down),
+                "left": name(o.wheel.left),
+                "right": name(o.wheel.right),
+            },
+        }),
+        Value::Curve(_) => panic!("a curve's view needs its deadzone; use js_get"),
     }
 }
 

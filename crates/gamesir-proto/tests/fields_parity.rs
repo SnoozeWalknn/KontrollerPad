@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::image::Image;
 use gamesir_proto::profile::{FieldId, KeyCode, Profile, Value};
-use support::{bases, field_by_path, js_view, range_bytes, records, to_value};
+use support::{bases, field_by_path, js_get, range_bytes, records, to_value};
 
 /// App-profile paths that no field edits. A pattern covers the path itself and everything below it;
 /// `*` matches one segment.
@@ -20,15 +20,8 @@ const READ_ONLY: &[&str] = &[
     // Home is in the image but not in the C2 `CanMappingKeys` (prettified 29689), so the official UI
     // never edits it.
     "KeyProfiles.PS",
-];
-
-/// R11: stick, trigger and motion leaves belong to Task 8, which removes this list.
-const TASK_8: &[&str] = &[
-    "Sticks",
-    "Motion",
-    "KeyProfiles.*.deadzone",
-    "KeyProfiles.*.hairTrigger",
-    "KeyProfiles.*.curve",
+    // The raw `active_axis` byte (prettified 5498); `fromModel` writes it from `orientation` alone.
+    "Motion.*.activeAxis",
 ];
 
 fn covers(pattern: &str, path: &str) -> bool {
@@ -49,7 +42,6 @@ fn every_js_leaf_has_a_field() {
                 .iter()
                 .map(String::as_str)
                 .chain(READ_ONLY.iter().copied())
-                .chain(TASK_8.iter().copied())
                 .any(|pattern| covers(pattern, p))
         })
         .collect();
@@ -72,22 +64,27 @@ fn every_js_leaf_has_a_field() {
 fn apply_matches_js_within_field_ranges() {
     let bases = bases();
     let records = records(&bases);
-    assert_eq!(records.len(), 3196);
+    assert_eq!(records.len(), 4627);
     for r in &records {
         let label = r.label(&bases);
         let base = &bases[r.base].img;
-        let value = to_value(r.field, &r.js_set);
+        let noop = &bases[r.base].js_noop;
+        let value = to_value(r.field, &r.js_set, base);
         let ours = Profile::apply(base, &[(r.field, value)]);
-        for range in r.field.byte_ranges() {
-            assert_eq!(
-                ours.bytes()[range.clone()],
-                r.js_bytes[range.clone()],
-                "{label}: bytes {range:?}"
+        for i in range_bytes(r.field) {
+            // A byte the official app writes the same with or without this edit is its lossy re-encode
+            // (`docs/deviations.md`): we keep the stored byte there.
+            let kept = r.js_bytes[i] == noop[i] && ours.bytes()[i] == base.bytes()[i];
+            assert!(
+                ours.bytes()[i] == r.js_bytes[i] || kept,
+                "{label}: byte {i} is {}, official {}",
+                ours.bytes()[i],
+                r.js_bytes[i]
             );
         }
         // The field reads back as the official app reads its own write.
         assert_eq!(
-            js_view(&Profile::decode(&ours).get(r.field)),
+            js_get(&Profile::decode(&ours), r.field),
             r.js_value,
             "{label}"
         );
@@ -99,14 +96,14 @@ fn decode_matches_js() {
     let bases = bases();
     for r in records(&bases) {
         let img = Image::new(bases[r.base].img.bank(), r.js_bytes.clone()).unwrap();
-        let got = js_view(&Profile::decode(&img).get(r.field));
+        let got = js_get(&Profile::decode(&img), r.field);
         assert_eq!(got, r.js_value, "{}", r.label(&bases));
     }
     for b in &bases {
         let profile = Profile::decode(&b.img);
         for (path, want) in &b.js_values {
             assert_eq!(
-                &js_view(&profile.get(field_by_path(path))),
+                &js_get(&profile, field_by_path(path)),
                 want,
                 "{path} on {}",
                 b.name
@@ -127,21 +124,38 @@ fn decode_matches_js() {
     }
 }
 
-/// Each field's ranges are exactly the bytes the official codec rewrites when only that field changes.
+/// Each field's ranges are exactly the bytes the official codec rewrites when only that field changes,
+/// plus the bytes it writes as a constant on every save (module enables such as `dead_en`, and the
+/// curve's fixed end points). Those never show up as a change, but an edit must write them when the
+/// stored byte disables the module.
 #[test]
 fn byte_ranges_are_the_bytes_js_writes() {
     let bases = bases();
+    let records = records(&bases);
     let mut touched: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for r in records(&bases) {
+    for r in &records {
         touched
             .entry(r.field.js_path())
             .or_default()
-            .extend(r.touched);
+            .extend(r.touched.iter().copied());
     }
+    let first = &bases[0].js_noop;
+    let constant: BTreeSet<usize> = (0..first.len())
+        .filter(|&i| {
+            bases.iter().all(|b| b.js_noop[i] == first[i])
+                && records.iter().all(|r| r.js_bytes[i] == first[i])
+        })
+        .collect();
     for f in FieldId::all() {
         let js = touched.remove(&f.js_path()).unwrap_or_default();
         let ours: BTreeSet<usize> = range_bytes(f).into_iter().collect();
-        assert_eq!(ours, js, "{f:?}");
+        assert!(ours.is_superset(&js), "{f:?}: misses {:?}", &js - &ours);
+        let extra = &ours - &js;
+        assert!(
+            extra.is_subset(&constant),
+            "{f:?}: owns bytes the official codec never writes: {:?}",
+            &extra - &constant
+        );
     }
     assert!(
         touched.is_empty(),

@@ -1,8 +1,8 @@
 // Records the official profile codec (`Tn.fromBytes` / `Tn.fromModel`, prettified 10683-10859, with
-// `vn` 10565-10660 and its helpers 5400-5960) field by field, as parity fixtures for `profile::FieldId`.
+// `vn` 10565-10660 and its helpers 5314-5960) field by field, as parity fixtures for `profile::FieldId`.
 // Usage: node tools/parity/gen-fields.mjs
 //   writes, under crates/gamesir-proto/tests/fixtures/:
-//   fields/{name,motor,audio,extend,keys,macro}.json  records { base, path, value, diff, js_value }
+//   fields/{name,motor,audio,extend,keys,macro,analog}.json  records { base, path, value, diff, js_value }
 //   fields/bases.json        the base images, their js_noop, and every field as fromBytes reads it
 //   fields/keycodes.json     [code, name] for every code `Pn.getButtonKey` knows
 //   fields/name_decode.json  [32 name bytes, ProfileName] for names a base image cannot hold
@@ -73,6 +73,16 @@ for (const id of [1, 2, 3, 4, 5]) {
   bases.push({ name: "random", img });
 }
 {
+  // Pad bank 2 with modules the official app reads as off: stick_en, map_en and both hair triggers clear,
+  // and an active_axis with neither low bit. (A clear dead_en or linear_module_en makes the official
+  // app re-derive the curve from other bytes; `fidelity.rs` covers those.)
+  const img = bases[1].img.slice();
+  for (const s of [550, 582]) { img[s] = 0; img[s + 20] = 0; } // sticks: stick_en, map_en
+  for (const m of [614, 647]) { img[m + 2] = 4; img[m + 21] = 0; } // motion: active_axis, map_en
+  for (const t of [494, 522]) img[t + 12] = 0x7f; // quick_trigger_status without bit 7
+  bases.push({ name: "modules off", img });
+}
+{
   const img = new Array(LEN).fill(0xff);
   img.splice(0, 32, ...new Array(32).fill(0));
   bases.push({ name: "all 0xff", img });
@@ -114,6 +124,39 @@ const NAME_CLASSES = [
   "😀😀😀😀😀😀😀😀", "a\u0000b", "\u3000\u00a0x\u2028", "   ",
 ];
 
+// ---- Analog inputs: sticks, triggers, motion (prettified 5314-5398, 5481-5565, 5623-5648) ----
+const STICKS = ["Left", "Right"];
+const MOTIONS = ["Aim", "Tilt"];
+const TRIGGERS = ["L2", "R2"];
+const ANALOGS = [...STICKS.map((s) => `Sticks.${s}`), ...TRIGGERS.map((t) => `KeyProfiles.${t}`), ...MOTIONS.map((m) => `Motion.${m}`)];
+const dz = (beginDeadzone, endDeadzone, beginAntiDeadzone, endAntiDeadzone) => ({ beginDeadzone, endDeadzone, beginAntiDeadzone, endAntiDeadzone });
+// The official defaults (resetProfile, prettified ~12020-12100) and ranges that move every dead and curve byte.
+const DEADZONE_CLASSES = [dz(10, 100, 0, 100), dz(5, 95, 0, 100), dz(0, 100, 0, 100), dz(20, 80, 30, 70), dz(1, 99, 2, 98), dz(0, 255, 0, 255), dz(12, 90, 7, 93)];
+const pts = (...p) => p.map(([x, y]) => ({ x, y }));
+const CURVE_CLASSES = [
+  { type: 0, curvature: 100, points: pts([25, 25], [50, 50], [75, 75]) },
+  { type: 1, curvature: 50, points: pts([30, 20], [55, 60], [90, 95]) },
+  { type: 2, curvature: 0, points: pts([40, 10], [60, 40], [80, 70]) },
+  { type: 3, curvature: 1, points: pts([33, 33], [66, 66], [99, 99]) },
+  { type: 128, curvature: 254, points: pts([20, 5], [45, 30], [70, 50]) },
+  { type: 255, curvature: 255, points: pts([50, 50], [51, 51], [52, 52]) },
+];
+const HAIR_CLASSES = [
+  { enabled: false, mode: 1, beginRange: 1, endRange: 100 },
+  { enabled: true, mode: 1, beginRange: 10, endRange: 90 },
+  { enabled: true, mode: 2, beginRange: 0, endRange: 255 },
+  { enabled: true, mode: 0, beginRange: 5, endRange: 6 },
+  { enabled: true, mode: 3, beginRange: 255, endRange: 254 },
+];
+const wheel = (outline, up, under, left, right) => ({ outline, up, under, left, right });
+const OUTPUT_CLASSES = [
+  { outputType: 1, reverseHorizontal: false, reverseVertical: false, cross: 0, axisRatio: 50, mouseDpi: 50, wheelMapping: wheel("", "", "", "", "") },
+  { outputType: 2, reverseHorizontal: true, reverseVertical: false, cross: 1, axisRatio: 0, mouseDpi: 100, wheelMapping: wheel("CRO", "KB_W", "KB_S", "KB_A", "KB_D") },
+  { outputType: 3, reverseHorizontal: false, reverseVertical: true, cross: 2, axisRatio: 100, mouseDpi: 0, wheelMapping: wheel("KB_SPACE", "Up", "Under", "Left", "Right") },
+  { outputType: 4, reverseHorizontal: true, reverseVertical: true, cross: 255, axisRatio: 255, mouseDpi: 255, wheelMapping: wheel("NC", "MS_WHEEL_UP", "MS_WHEEL_DOWN", "Mute", "L2") },
+  { outputType: 0, reverseHorizontal: false, reverseVertical: false, cross: 128, axisRatio: 7, mouseDpi: 9, wheelMapping: wheel("KB_ESC", "KB_NUM_9", "MS_LEFT_CLICK", "R2", "FL1") },
+];
+
 const families = {
   name: [{ path: "ProfileName", values: NAME_CLASSES }],
   motor: ["leftMotor", "rightMotor", "ltMotor", "rtMotor"].map((k) => ({ path: `BasicInfo.motor.${k}`, values: [0, 1, 2, 3, 4] })),
@@ -131,7 +174,28 @@ const families = {
     { path: `KeyProfiles.${b}.key.toggleOnPress`, values: BOOL_CLASSES },
   ]),
   macro: ["FL1", "FR1"].map((p) => ({ path: `KeyProfiles.${p}.macro`, values: MACRO_CLASSES })),
+  analog: [
+    ...ANALOGS.flatMap((a) => [
+      { path: `${a}.deadzone`, values: DEADZONE_CLASSES },
+      { path: `${a}.curve`, values: CURVE_CLASSES },
+    ]),
+    ...STICKS.flatMap((s) => [
+      { path: `Sticks.${s}.rawEnabled`, values: BOOL_CLASSES },
+      { path: `Sticks.${s}.advanceMap`, values: OUTPUT_CLASSES },
+    ]),
+    ...TRIGGERS.map((t) => ({ path: `KeyProfiles.${t}.hairTrigger`, values: HAIR_CLASSES })),
+    ...MOTIONS.flatMap((m) => [
+      { path: `Motion.${m}.activateBehavior`, values: BYTE_CLASSES },
+      { path: `Motion.${m}.orientation`, values: [0, 1, 2, 3, 255] },
+      { path: `Motion.${m}.triggerKey`, values: ["", "NC", "CRO", "KB_A", "L3", "Mute"] },
+      { path: `Motion.${m}.advanceMap`, values: OUTPUT_CLASSES },
+    ]),
+  ],
 };
+// Curve points are stored relative to the deadzone (`P`, prettified 5542-5544); a point outside the new
+// range encodes as a number outside 0..=255 (or Infinity for an empty range). The official app would put
+// that on the wire as is; such records are skipped and counted, and `profile` clamps instead.
+const MAY_LEAVE_BYTES = new Set(["analog"]);
 
 // ---- Key codes (`Sn`, prettified 10296-10495) -------------------------------------------------
 // Decode every code through map_value1 of `Up`; encode every `hn.Button` name back through fromModel.
@@ -181,12 +245,17 @@ mkdirSync(outDir, { recursive: true });
 const counts = {};
 for (const [family, fields] of Object.entries(families)) {
   const records = [];
+  let skipped = 0;
   const push = (bi, path, value) => {
     const { b, noop } = baseOut[bi];
     const m = decode(b.img);
     setPath(m, path, value);
     const js = encode(m);
     if (js.length !== LEN) throw new Error(`${b.name} ${path}=${JSON.stringify(value)}: ${js.length} bytes`);
+    if (MAY_LEAVE_BYTES.has(family) && !js.every(isByte)) {
+      skipped++;
+      return;
+    }
     const diff = [];
     for (let i = 0; i < LEN; i++) {
       if (js[i] === noop[i] || (Number.isNaN(js[i]) && Number.isNaN(noop[i]))) continue;
@@ -204,7 +273,7 @@ for (const [family, fields] of Object.entries(families)) {
     // Every known target once, on one key of one pad image.
     for (const [, name] of keycodes) push(0, "KeyProfiles.Up.key.mapKeys", [name]);
   }
-  counts[family] = records.length;
+  counts[family] = skipped ? `${records.length} (${skipped} skipped)` : records.length;
   writeFileSync(join(outDir, `${family}.json`), JSON.stringify(records) + "\n");
 }
 
