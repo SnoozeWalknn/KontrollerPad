@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cyclone 2</title>
+<style>
+  @font-face { font-family: "Chakra Petch"; src: url(fonts/ChakraPetch-Medium.ttf); font-weight: 500; }
+  @font-face { font-family: "Chakra Petch"; src: url(fonts/ChakraPetch-SemiBold.ttf); font-weight: 600; }
+  @font-face { font-family: "Plex"; src: url(fonts/IBMPlexSans-Variable.ttf); font-weight: 100 700; }
+  :root {
+    --night: #17121c;   /* room with the lights off */
+    --deck: #201929;    /* panels */
+    --seam: #342a3f;    /* dividers, like the moulding seams on the shell */
+    --ink: #d9d2e3;     /* line art and text */
+    --dim: #9a90a8;     /* secondary text, 5.6:1 on --deck */
+    --brass: #d8bf7e;   /* D-pad and bumper colour */
+    --signal: #ff5a4a;  /* stick-ring red: edited, live */
+    --ok: #7fd49b;
+    --light: #ffd21a;   /* the pad's grip light, drives the room */
+    --display: "Chakra Petch", sans-serif;
+    --ui: "Plex", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1280px; height: 800px; overflow: hidden; background: var(--night); color: var(--ink);
+    font: 400 15px/1.4 var(--ui); font-variant-numeric: tabular-nums; }
+
+  header { position: absolute; inset: 0 0 auto 0; height: 60px; display: flex; align-items: center; padding: 0 24px; gap: 22px; z-index: 3; }
+  .wordmark { font: 600 26px/1 var(--display); letter-spacing: -0.01em; }
+  .conn { color: var(--dim); display: flex; align-items: center; gap: 9px; min-width: 260px; }
+  .conn i { width: 9px; height: 9px; border-radius: 50%; background: var(--seam); transition: background-color 300ms ease-out, box-shadow 300ms ease-out; }
+  .conn.on i { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .profiles { margin-left: auto; display: flex; align-items: center; gap: 12px; color: var(--dim); }
+  .profiles .seg { display: flex; background: var(--deck); border-radius: 9px; padding: 3px; }
+  .profiles .seg span { padding: 6px 14px; border-radius: 6px; color: var(--dim); font-weight: 500;
+    transition: background-color 180ms ease-out, color 180ms ease-out; }
+  .profiles .seg span.on { background: var(--seam); color: var(--ink); }
+
+  .stage { position: absolute; left: 0; top: 60px; width: 900px; height: 676px; }
+  .ambient { position: absolute; inset: 0; background: radial-gradient(600px 420px at 450px 260px,
+    color-mix(in srgb, var(--light) 26%, transparent), transparent 72%); opacity: 0; transition: opacity 900ms ease-out; }
+  .ambient.on { opacity: 1; }
+  .pad { position: absolute; left: 90px; top: 34px; width: 720px; height: 476px; }
+  .pad svg { width: 100%; height: 100%; overflow: visible; }
+  .pad svg .p { fill: none; stroke: var(--ink); stroke-width: .62; stroke-linejoin: round; stroke-linecap: round;
+    transition: fill 160ms ease-out, stroke 160ms ease-out; }
+  .pad svg .shell { fill: color-mix(in srgb, var(--deck) 85%, var(--light) 4%); }
+  .pad svg .cap { fill: #2a2233; }
+  .pad svg .glyph { fill: var(--ink); stroke: none; }
+  .pad svg .faint { stroke: var(--seam); }
+  .pad svg .logo { fill: var(--dim); stroke: none; opacity: .5; }
+  .pad svg .gone { display: none; }
+  .pad svg .hot { fill: var(--brass) !important; stroke: var(--brass); }
+  .pad svg .glyph.hot { fill: var(--night) !important; stroke: none; }
+  .pad svg .sel { stroke: var(--signal); stroke-width: 1.3; }
+  .grip { fill: none; stroke: var(--light); stroke-width: 7; stroke-linecap: round; opacity: 0; transition: opacity 700ms ease-out; }
+  .grip.blur { stroke-width: 16; filter: blur(7px); }
+  .grip.on { opacity: .95; } .grip.blur.on { opacity: .8; }
+  .draw { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  .draw.in { transition: stroke-dashoffset 1100ms cubic-bezier(0.22, 1, 0.36, 1); stroke-dashoffset: 0; }
+
+  .leader { position: absolute; display: flex; align-items: center; gap: 10px; color: var(--dim); }
+  .leader .key { font: 600 15px/1 var(--display); color: var(--ink); padding: 6px 9px; border: 1px solid var(--seam); border-radius: 7px;
+    transition: border-color 180ms ease-out, background-color 180ms ease-out, color 180ms ease-out; }
+  .leader .key.hot { background: var(--brass); border-color: var(--brass); color: var(--night); }
+  .leader b { font-weight: 600; color: var(--ink); }
+  .leader.edited b { color: var(--signal); }
+  .leader svg { position: absolute; overflow: visible; }
+
+  nav { position: absolute; left: 0; width: 900px; top: 610px; display: flex; justify-content: center; gap: 30px; }
+  nav span { color: var(--dim); font-weight: 500; padding: 8px 0; position: relative; transition: color 180ms ease-out; }
+  nav span::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--brass);
+    transform: scaleX(0); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+  nav span.on { color: var(--ink); } nav span.on::after { transform: scaleX(1); }
+
+  aside { position: absolute; right: 0; top: 60px; width: 380px; height: 676px; background: var(--deck);
+    border-radius: 14px 0 0 0; padding: 26px 26px; }
+  .pg { position: absolute; inset: 26px; opacity: 0; transform: translateX(14px); pointer-events: none;
+    transition: opacity 220ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .pg.on { opacity: 1; transform: none; }
+  aside h2 { font: 600 24px/1.1 var(--display); letter-spacing: -0.01em; margin-bottom: 6px; }
+  aside p { color: var(--dim); max-width: 34ch; }
+  .label { color: var(--dim); margin: 22px 0 10px; }
+  .targets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+  .targets span { height: 46px; display: grid; place-items: center; border-radius: 10px; background: #2a2233;
+    font: 600 15px/1 var(--display); color: var(--ink); border: 1px solid transparent;
+    transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out; }
+  .targets span.round { border-radius: 50%; width: 46px; justify-self: center; }
+  .targets span.none { font: 500 14px/1 var(--ui); color: var(--dim); }
+  .targets span.cur { border-color: var(--seam); }
+  .targets span.on { background: var(--brass); color: var(--night); }
+  .switch { display: flex; justify-content: space-between; align-items: center; padding: 16px 0; border-top: 1px solid var(--seam); margin-top: 22px; }
+  .switch i { width: 40px; height: 22px; border-radius: 11px; background: var(--seam); position: relative; }
+  .switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); }
+  .waiting { margin-top: 26px; display: flex; gap: 14px; align-items: center; color: var(--dim); }
+  .waiting .ring { width: 38px; height: 38px; border-radius: 50%; border: 2px solid var(--brass); animation: ping 1.4s ease-out infinite; }
+  @keyframes ping { 0% { transform: scale(.6); opacity: 1; } 100% { transform: scale(1.15); opacity: 0; } }
+
+  .plot { display: block; margin: 18px auto 6px; }
+  .slider { margin: 16px 0 4px; }
+  .slider .row { display: flex; justify-content: space-between; margin-bottom: 9px; }
+  .slider .row b { font: 600 16px/1 var(--display); }
+  .slider .row b.edited { color: var(--signal); }
+  .track { height: 4px; background: var(--seam); border-radius: 2px; position: relative; }
+  .track .fill { position: absolute; inset: 0 auto 0 0; background: var(--brass); border-radius: 2px; }
+  .track .knob { position: absolute; top: -8px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%;
+    background: var(--ink); box-shadow: 0 0 0 4px var(--deck); }
+
+  .hue { position: relative; width: 250px; height: 250px; margin: 24px auto 8px; border-radius: 50%;
+    background: conic-gradient(from 90deg, hsl(0 95% 60%), hsl(60 95% 55%), hsl(120 75% 55%), hsl(180 85% 55%), hsl(240 85% 65%), hsl(300 85% 62%), hsl(360 95% 60%)); }
+  .hue::before { content: ""; position: absolute; inset: 30px; border-radius: 50%; background: var(--deck); }
+  .hue .core { position: absolute; inset: 62px; border-radius: 50%; background: var(--light);
+    box-shadow: 0 0 40px color-mix(in srgb, var(--light) 60%, transparent); display: grid; place-items: center; }
+  .hue .core b { font: 600 18px/1 var(--display); color: var(--night); mix-blend-mode: hard-light; }
+  .hue .handle { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%;
+    border: 3px solid var(--ink); background: var(--light); box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  .modes { display: flex; background: var(--night); border-radius: 9px; padding: 3px; margin-top: 18px; }
+  .modes span { flex: 1; text-align: center; padding: 7px 0; border-radius: 6px; color: var(--dim); }
+  .modes span.on { background: var(--seam); color: var(--ink); }
+
+  footer { position: absolute; inset: auto 0 0 0; height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 24px;
+    border-top: 1px solid var(--seam); background: var(--night); }
+  .count { font: 600 16px/1 var(--display); color: var(--dim); min-width: 98px; transition: color 180ms ease-out; }
+  .count.has { color: var(--signal); }
+  .chips { display: flex; gap: 8px; }
+  .chips span { padding: 6px 12px; border-radius: 999px; background: var(--deck); color: var(--ink);
+    animation: chipin 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .chips span em { font-style: normal; color: var(--dim); margin-right: 6px; }
+  @keyframes chipin { from { opacity: 0; transform: translateY(8px); } }
+  .note { color: var(--dim); }
+  .actions { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .ghost { padding: 10px 18px; color: var(--dim); border-radius: 9px; }
+  .save { position: relative; overflow: hidden; width: 220px; height: 42px; border-radius: 9px; background: var(--brass);
+    color: var(--night); font: 600 16px/42px var(--display); text-align: center; }
+  .save .bar { position: absolute; inset: 0 auto 0 0; width: 0; background: color-mix(in srgb, var(--night) 22%, var(--brass)); }
+  .save .t { position: relative; }
+  .save.ok { background: var(--ok); }
+
+  .caption { position: absolute; left: 24px; top: 74px; z-index: 6; font: 500 15px/1 var(--ui); color: var(--ink);
+    background: rgba(10, 8, 13, .72); border: 1px solid var(--seam); padding: 9px 14px; border-radius: 9px;
+    opacity: 0; transform: translateY(-6px); transition: opacity 200ms ease-out, transform 200ms ease-out; }
+  .caption.on { opacity: 1; transform: none; }
+  .cursor { position: absolute; z-index: 50; left: 700px; top: 560px; pointer-events: none;
+    transition: left 560ms cubic-bezier(0.22, 1, 0.36, 1), top 560ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .cursor svg { filter: drop-shadow(0 2px 3px rgba(0,0,0,.7)); }
+  .clk { position: absolute; z-index: 49; width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--brass);
+    opacity: 0; pointer-events: none; transform: translate(-50%,-50%) scale(.3); }
+  .clk.go { animation: clk 380ms ease-out; }
+  @keyframes clk { 0% { opacity: 1; transform: translate(-50%,-50%) scale(.3); } 100% { opacity: 0; transform: translate(-50%,-50%) scale(1.4); } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wordmark">Cyclone 2</div>
+  <div class="conn" id="conn"><i></i><span id="connText">Looking for your controller</span></div>
+  <div class="profiles">Profile
+    <div class="seg" id="profiles"><span class="on">1</span><span id="prof2">2</span><span>3</span><span>4</span><span>Shift</span></div>
+  </div>
+</header>
+
+<div class="stage" id="stage">
+  <div class="ambient" id="ambient"></div>
+  <div class="pad" id="pad"></div>
+  <div class="leader" id="ldL4" style="left:150px;top:546px">
+    <span class="key" id="keyL4">L4</span><span>sends <b id="l4v">nothing</b></span>
+  </div>
+  <div class="leader" id="ldR4" style="left:586px;top:546px">
+    <span class="key">R4</span><span>sends <b>nothing</b></span>
+  </div>
+  <nav id="nav">
+    <span class="on" data-p="buttons">Buttons</span><span data-p="sticks">Sticks</span><span>Triggers</span><span>Vibration</span>
+    <span data-p="lights">Lights</span><span>Motion</span><span>Audio</span><span>Settings</span>
+  </nav>
+</div>
+
+<aside>
+  <section class="pg on" id="pg-buttons-idle">
+    <h2>Buttons</h2>
+    <p>Press any button on your controller to change what it does. You can also click it in the picture.</p>
+    <div class="waiting"><div class="ring"></div><span>Waiting for a press</span></div>
+  </section>
+  <section class="pg" id="pg-buttons">
+    <h2>Back L4</h2>
+    <p>Left rear paddle. Choose what it sends when pressed.</p>
+    <div class="label">Sends</div>
+    <div class="targets" id="targets">
+      <span class="none cur">Nothing</span><span class="round" id="tA">A</span><span class="round">B</span><span class="round">X</span><span class="round">Y</span>
+      <span>LB</span><span>RB</span><span>LT</span><span>RT</span><span>L3</span>
+      <span>R3</span><span>Up</span><span>Down</span><span>Left</span><span>Right</span>
+    </div>
+    <div class="switch"><span>Turbo</span><i></i></div>
+  </section>
+  <section class="pg" id="pg-sticks">
+    <h2>Left stick</h2>
+    <p>Move the stick to see where it lands.</p>
+    <svg class="plot" id="plot" width="230" height="230" viewBox="-115 -115 230 230">
+      <circle r="104" fill="none" stroke="var(--seam)"/>
+      <path d="M -104 0 H 104 M 0 -104 V 104" stroke="var(--seam)"/>
+      <circle id="dz" r="12.5" fill="color-mix(in srgb, var(--signal) 14%, transparent)" stroke="var(--signal)" stroke-dasharray="3 3"/>
+      <g id="trail"></g>
+      <circle id="dot" r="6" fill="var(--brass)"/>
+    </svg>
+    <div class="slider"><div class="row"><span>Inner deadzone</span><b id="dzv">6%</b></div>
+      <div class="track" id="dzt"><div class="fill" id="dzf" style="width:6%"></div><div class="knob" id="dzk" style="left:6%"></div></div></div>
+    <div class="slider"><div class="row"><span>Outer deadzone</span><b>96%</b></div>
+      <div class="track"><div class="fill" style="width:96%"></div><div class="knob" style="left:96%"></div></div></div>
+  </section>
+  <section class="pg" id="pg-lights">
+    <h2>Grip lights</h2>
+    <p>The colour your controller glows in this profile.</p>
+    <div class="hue" id="hue"><div class="core"><b id="hex">#FFD21A</b></div><div class="handle" id="handle"></div></div>
+    <div class="slider"><div class="row"><span>Brightness</span><b>80%</b></div>
+      <div class="track"><div class="fill" style="width:80%"></div><div class="knob" style="left:80%"></div></div></div>
+    <div class="modes"><span class="on">Solid</span><span>Animated</span></div>
+  </section>
+</aside>
+
+<footer>
+  <span class="count" id="count">No changes</span>
+  <div class="chips" id="chips"></div>
+  <div class="actions">
+    <span class="ghost" id="revert">Revert</span>
+    <div class="save" id="save"><div class="bar" id="bar"></div><span class="t" id="saveT">Save to Profile 1</span></div>
+  </div>
+</footer>
+
+<div class="caption" id="cap"></div>
+<div class="cursor" id="cur"><svg viewBox="0 0 22 22" width="22" height="22"><path d="M3 2 L3 18 L7.5 14 L10.5 20.5 L13 19.4 L10 13 L16 13 Z" fill="#fff" stroke="#111" stroke-width="1.2"/></svg></div>
+<div class="clk" id="clk"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = (t) => 1 - Math.pow(1 - t, 3);
+const parts = {};
+const GROUPS = {
+  shell: [5], lb: [3], rb: [4], lt: [1], rt: [2],
+  ls: [17, 18, 56], lsCap: [61, 62, 63], rs: [28, 30], rsCap: [65, 66, 67],
+  dpad: [12], y: [22, 57], x: [23, 58], b: [24, 59], a: [25, 60],
+  glyphs: [74, 75, 76, 77], home: [16], homeLogo: [31, 32], cam: [19, 68], m: [20, 64], sel: [21, 69], sta: [29, 70],
+  faint: [6, 7, 8, 9, 10, 11, 13, 14, 15, 27, 33, 34, 54, 95, 96, 97, 98, 99, 26, 35, 55, 36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53, 84, 85, 86, 87],
+  logo: [88, 89, 90, 91, 92, 93, 94], icons: [71, 72, 73, 78, 79, 80, 81, 82, 83], gone: [],
+};
+async function buildPad() {
+  const txt = await (await fetch('c2.svg')).text();
+  $('pad').innerHTML = txt.replace(/<style>[\s\S]*?<\/style>/, '');
+  const svg = $('pad').querySelector('svg');
+  svg.removeAttribute('id');
+  const els = [...svg.querySelectorAll('path,polygon,polyline,rect,line,circle,ellipse')];
+  els.forEach((e) => { e.removeAttribute('class'); e.classList.add('p'); });
+  for (const [k, idx] of Object.entries(GROUPS)) parts[k] = idx.map((i) => els[i]).filter(Boolean);
+  parts.shell.forEach((e) => e.classList.add('shell'));
+  ['lb','rb','lt','rt','lsCap','rsCap','dpad','y','x','b','a','home','cam','m','sel','sta'].forEach((k) => parts[k].forEach((e) => e.classList.add('cap')));
+  parts.glyphs.forEach((e) => e.classList.add('glyph'));
+  parts.homeLogo.forEach((e) => e.classList.add('glyph'));
+  parts.icons.forEach((e) => e.classList.add('glyph'));
+  parts.faint.forEach((e) => e.classList.add('faint'));
+  parts.logo.forEach((e) => e.classList.add('logo'));
+  parts.gone.forEach((e) => e.classList.add('gone'));
+  // grip lights: glow + core strokes, drawn in the art's own coordinates
+  const NS = 'http://www.w3.org/2000/svg';
+  const L = 'M 48 120 C 30 146 33 162 50 176 C 64 187 80 196 101 204';
+  const R = 'M 393.75 120 C 411.75 146 408.75 162 391.75 176 C 377.75 187 361.75 196 340.75 204';
+  const g = document.createElementNS(NS, 'g'); g.id = 'grips';
+  for (const d of [L, R]) for (const cls of ['grip blur', 'grip']) {
+    const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls); g.appendChild(p);
+  }
+  svg.appendChild(g);
+  // draw-in prep for outline strokes
+  els.forEach((e) => { if (!e.classList.contains('glyph') && !e.classList.contains('logo')) { e.setAttribute('pathLength', '1'); e.classList.add('draw'); } });
+  return els;
+}
+const hot = (k, on) => parts[k].forEach((e) => e.classList.toggle('hot', on));
+async function press(k, ms = 260) { hot(k, true); await sleep(ms); hot(k, false); }
+
+async function moveTo(el, dx = 0, dy = 0) { const r = el.getBoundingClientRect(); $('cur').style.left = (r.left + r.width / 2 + dx - 3) + 'px'; $('cur').style.top = (r.top + r.height / 2 + dy - 2) + 'px'; await sleep(620); }
+async function click() { const c = $('clk'); const r = $('cur').getBoundingClientRect(); c.style.left = (r.left + 3) + 'px'; c.style.top = (r.top + 2) + 'px'; c.classList.remove('go'); void c.offsetWidth; c.classList.add('go'); await sleep(170); }
+async function caption(t, ms) { $('cap').textContent = t; $('cap').classList.add('on'); if (ms) { await sleep(ms); $('cap').classList.remove('on'); } }
+const uncaption = () => $('cap').classList.remove('on');
+function page(id, tab) {
+  document.querySelectorAll('.pg').forEach((p) => p.classList.toggle('on', p.id === 'pg-' + id));
+  if (tab) document.querySelectorAll('nav span').forEach((s) => s.classList.toggle('on', s.dataset.p === tab));
+}
+const changes = [];
+function addChange(k, v) { changes.push([k, v]); $('count').textContent = changes.length + (changes.length > 1 ? ' changes' : ' change'); $('count').classList.add('has');
+  const s = document.createElement('span'); s.innerHTML = `<em>${k}</em>${v}`; $('chips').appendChild(s); }
+function setLight(h, s = 95, l = 58) {
+  const c = `hsl(${h} ${s}% ${l}%)`;
+  document.documentElement.style.setProperty('--light', c);
+  const a = (h - 90) * Math.PI / 180, r = 110;
+  $('handle').style.left = (125 + Math.cos(a) * r) + 'px'; $('handle').style.top = (125 + Math.sin(a) * r) + 'px';
+  const probe = document.createElement('i'); probe.style.color = c; document.body.appendChild(probe);
+  const [R, G, B] = getComputedStyle(probe).color.match(/\d+/g).map(Number); probe.remove();
+  $('hex').textContent = '#' + [R, G, B].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+// live left stick: drives the picture, the plot and the trail
+let live = false, t0 = 0, dzPct = 6;
+const trail = [];
+function frame(t) {
+  if (live) {
+    const a = (t - t0) / 520;
+    const m = 0.55 + 0.4 * Math.sin(a * 0.7);
+    const x = Math.cos(a) * m, y = Math.sin(a * 1.25) * m;
+    parts.lsCap.forEach((e) => e.style.transform = `translate(${x * 7}px, ${y * 7}px)`);
+    $('dot').setAttribute('cx', x * 104); $('dot').setAttribute('cy', y * 104);
+    trail.push([x, y]); if (trail.length > 70) trail.shift();
+    const dz = dzPct / 100;
+    $('trail').innerHTML = trail.map(([px, py], i) => {
+      const inDz = Math.hypot(px, py) < dz;
+      return `<circle cx="${px * 104}" cy="${py * 104}" r="2.4" fill="${inDz ? 'var(--dim)' : 'var(--brass)'}" opacity="${(i / trail.length) * 0.8}"/>`;
+    }).join('');
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+setLight(50, 100, 55);
+
+window.run = async function () {
+  const els = await buildPad();
+  await document.fonts.ready;
+  await sleep(250);
+  // 1. connect: the line art draws itself, then the grip lights come up and light the room
+  els.forEach((e, i) => setTimeout(() => e.classList.add('in'), (i % 24) * 22));
+  await sleep(1000);
+  $('conn').classList.add('on'); $('connText').textContent = 'Connected by 2.4 GHz dongle';
+  document.querySelectorAll('.grip').forEach((g) => g.classList.add('on')); $('ambient').classList.add('on');
+  await sleep(1000);
+  // 2. press-to-pick: physical press of the back paddle opens it
+  await caption('Pressing L4 on the controller');
+  await sleep(500);
+  $('keyL4').classList.add('hot'); await sleep(280); $('keyL4').classList.remove('hot');
+  page('buttons'); await sleep(700); uncaption();
+  await moveTo($('tA')); await click();
+  document.querySelectorAll('#targets span').forEach((s) => s.classList.remove('on')); $('tA').classList.add('on');
+  $('l4v').textContent = 'A'; $('ldL4').classList.add('edited'); addChange('L4', 'A');
+  await sleep(500);
+  await press('a', 220); await sleep(80); $('keyL4').classList.add('hot'); hot('a', true); await sleep(260); $('keyL4').classList.remove('hot'); hot('a', false);
+  await sleep(450);
+  // 3. sticks: live input, then widen the deadzone and watch the drift points go grey
+  await moveTo(document.querySelector('[data-p=sticks]')); await click(); page('sticks', 'sticks');
+  await caption('Moving the left stick'); live = true; t0 = performance.now();
+  parts.ls.forEach((e) => e.classList.add('sel'));
+  await sleep(1300); uncaption();
+  await moveTo($('dzk')); await click();
+  const tr = $('dzt').getBoundingClientRect();
+  $('cur').style.transition = 'none';
+  for (let i = 0; i <= 24; i++) { const p = lerp(6, 14, ease(i / 24)); dzPct = p;
+    $('dzk').style.left = p + '%'; $('dzf').style.width = p + '%'; $('dz').setAttribute('r', (p / 100 * 104).toFixed(1));
+    $('dzv').textContent = Math.round(p) + '%'; $('cur').style.left = (tr.left + tr.width * p / 100 - 3) + 'px'; await sleep(34); }
+  $('cur').style.transition = ''; $('dzv').classList.add('edited'); addChange('Deadzone', '14%');
+  await sleep(1100);
+  live = false; parts.ls.forEach((e) => { e.classList.remove('sel'); }); parts.lsCap.forEach((e) => e.style.transform = '');
+  // 4. lights: drag the hue and the whole room follows
+  await moveTo(document.querySelector('[data-p=lights]')); await click(); page('lights', 'lights');
+  await sleep(450);
+  await moveTo($('handle')); await click();
+  $('cur').style.transition = 'none';
+  const hr = $('hue').getBoundingClientRect();
+  for (let i = 0; i <= 40; i++) { const h = lerp(50, 272, ease(i / 40)); setLight(h, 92, 62);
+    const a = (h - 90) * Math.PI / 180; $('cur').style.left = (hr.left + 125 + Math.cos(a) * 110 - 3) + 'px'; $('cur').style.top = (hr.top + 125 + Math.sin(a) * 110 - 2) + 'px'; await sleep(30); }
+  $('cur').style.transition = ''; addChange('Lights', 'Violet');
+  await sleep(700);
+  // 5. save: one write, read back, confirmed
+  await moveTo($('save')); await click();
+  $('saveT').textContent = 'Writing'; $('bar').style.transition = 'width 1300ms linear'; $('bar').style.width = '100%';
+  await sleep(1350); $('saveT').textContent = 'Checking';
+  await sleep(700);
+  $('save').classList.add('ok'); $('bar').style.width = '0'; $('bar').style.transition = 'none'; $('saveT').textContent = 'Saved to Profile 1';
+  $('chips').innerHTML = '<span class="note">Only your 3 changes were written. Everything else on the controller is as it was.</span>';
+  $('count').textContent = 'Saved'; $('count').classList.remove('has'); $('ldL4').classList.remove('edited'); $('dzv').classList.remove('edited');
+  await sleep(1900);
+  // 6. switch profile from the header: picture, labels and room follow the controller
+  await moveTo($('prof2')); await click();
+  document.querySelectorAll('#profiles span').forEach((s) => s.classList.remove('on')); $('prof2').classList.add('on');
+  $('l4v').textContent = 'nothing'; $('save').classList.remove('ok'); $('saveT').textContent = 'Save to Profile 2';
+  $('count').textContent = 'No changes'; $('chips').innerHTML = '';
+  for (let i = 0; i <= 20; i++) { setLight(lerp(272, 190, ease(i / 20)), 85, 58); await sleep(28); }
+  await sleep(1300);
+  window.done = true;
+};
+</script>
+</body>
+</html>

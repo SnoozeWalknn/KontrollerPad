@@ -1,0 +1,6 @@
+target/
+tools/parity/main.pretty.js
+node_modules/
+.playwright-cli/
+.worktrees/
+.superpowers/

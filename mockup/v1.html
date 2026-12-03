@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>gamesir-rs mockup</title>
+<style>
+  :root {
+    --bg: #1b1b1d; --panel: #232326; --surface: #2c2c30; --line: #3a3a40;
+    --fg: #e6e6e8; --muted: #9b9ba3; --accent: #ff8a1f; --ok: #5fd068;
+    --light: #8b5cf6;
+    --grip: #ffd21a;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1280px; height: 800px; overflow: hidden; background: var(--bg);
+    color: var(--fg); font: 14px/1.35 Cantarell, "DejaVu Sans", sans-serif;
+    font-variant-numeric: tabular-nums; }
+  .top { height: 48px; display: flex; align-items: center; gap: 18px; padding: 0 16px;
+    background: var(--panel); border-bottom: 1px solid var(--line); }
+  .brand { font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
+  .brand b { color: var(--accent); }
+  .dev { color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; }
+  .seg { margin-left: auto; display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg span { padding: 5px 12px; color: var(--muted); border-right: 1px solid var(--line); }
+  .seg span:last-child { border-right: 0; }
+  .seg .on { background: var(--surface); color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
+  .body { display: flex; height: 704px; }
+  .side { width: 176px; background: var(--panel); border-right: 1px solid var(--line); padding: 10px 8px; }
+  .side div { padding: 8px 12px; border-radius: 6px; color: var(--muted); margin-bottom: 2px;
+    transition: background-color 160ms ease-out, color 160ms ease-out; }
+  .side .on { background: var(--surface); color: var(--fg); }
+  .main { flex: 1; position: relative; }
+  .pad { position: absolute; left: 36px; top: 120px; width: 560px; height: 370px; }
+  .pad img, .pad svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .ring { position: absolute; border: 2px solid var(--accent); border-radius: 50%;
+    opacity: 0; transform: scale(1.3); transition: opacity 200ms ease-out, transform 200ms ease-out; }
+  .ring.show { opacity: 1; transform: scale(1); }
+  .callout { position: absolute; font-size: 13px; color: var(--muted); }
+  .callout b { color: var(--fg); font-weight: 600; }
+  .callout.edit b { color: var(--accent); }
+  .insp { position: absolute; right: 0; top: 0; bottom: 0; width: 384px; background: var(--panel);
+    border-left: 1px solid var(--line); padding: 18px; }
+  .insp h2 { font-size: 16px; margin-bottom: 4px; }
+  .insp p.sub { color: var(--muted); margin-bottom: 14px; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0;
+    border-bottom: 1px solid var(--line); }
+  .row .k { color: var(--muted); }
+  .combo { min-width: 132px; padding: 4px 10px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 5px; display: flex; justify-content: space-between; gap: 10px; }
+  .combo::after { content: "▾"; color: var(--muted); }
+  .row.edited .k::before { content: "● "; color: var(--accent); }
+  .row.edited .combo { border-color: var(--accent); }
+  .menu { position: absolute; right: 18px; width: 150px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px; box-shadow: 0 10px 28px rgba(0,0,0,.45); display: none; z-index: 5; }
+  .menu div { padding: 5px 10px; border-radius: 4px; }
+  .menu .hi { background: var(--accent); color: #1b1b1d; }
+  .page { display: none; } .page.on { display: block; }
+  .slider { margin: 6px 0 14px; }
+  .slider .lbl { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 6px; }
+  .slider .lbl b { color: var(--fg); font-weight: 600; }
+  .track { height: 6px; background: var(--surface); border-radius: 3px; position: relative; }
+  .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
+  .knob { position: absolute; top: -5px; width: 16px; height: 16px; border-radius: 50%; background: var(--fg);
+    margin-left: -8px; }
+  .swatches { display: flex; gap: 8px; margin: 8px 0 16px; }
+  .sw { width: 34px; height: 34px; border-radius: 6px; border: 2px solid transparent; }
+  .sw.on { border-color: var(--fg); }
+  .bottom { height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 16px;
+    background: var(--panel); border-top: 1px solid var(--line); }
+  .changes { color: var(--muted); }
+  .changes b { color: var(--accent); }
+  .btn { padding: 7px 18px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); }
+  .btn.primary { background: var(--accent); color: #1b1b1d; border-color: var(--accent); font-weight: 700; }
+  .ml { margin-left: auto; }
+  .sheet { position: absolute; inset: 0; background: rgba(10,10,12,.6); display: none; align-items: center;
+    justify-content: center; z-index: 10; }
+  .sheet .card { width: 520px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+  .card h2 { font-size: 17px; margin-bottom: 12px; }
+  .card li { list-style: none; padding: 5px 0; display: flex; justify-content: space-between; }
+  .card li span:last-child { color: var(--accent); }
+  .card ul { padding: 0; margin-bottom: 12px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  .card .note { color: var(--muted); margin: 4px 0; }
+  .prog { height: 8px; background: var(--surface); border-radius: 4px; margin: 14px 0 10px; overflow: hidden; }
+  .prog div { height: 100%; width: 0; background: var(--accent); transition: width 1400ms linear; }
+  .status { color: var(--muted); min-height: 20px; }
+  .status.ok { color: var(--ok); }
+  .live { position: absolute; left: 36px; bottom: 22px; color: var(--muted); font-size: 13px; }
+  .cursor { position: absolute; z-index: 50; width: 22px; height: 22px; left: 640px; top: 400px;
+    transition: left 520ms cubic-bezier(0.22, 1, 0.36, 1), top 520ms cubic-bezier(0.22, 1, 0.36, 1); pointer-events: none; }
+  .cursor svg { filter: drop-shadow(0 2px 3px rgba(0,0,0,.6)); }
+  .click { position: absolute; z-index: 49; width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--accent);
+    opacity: 0; pointer-events: none; transform: translate(-50%,-50%) scale(.3); }
+  .click.go { animation: clk 380ms ease-out; }
+  @keyframes clk { 0% { opacity: 1; transform: translate(-50%,-50%) scale(.3);} 100% { opacity: 0; transform: translate(-50%,-50%) scale(1.4);} }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand">GameSir <b>Connect</b></div>
+  <div class="dev"><span class="dot"></span> Cyclone 2 · 2.4 GHz dongle · firmware 1.2.1</div>
+  <div class="seg"><span class="on">Profile 1</span><span>Profile 2</span><span>Profile 3</span><span>Profile 4</span><span>Shift</span></div>
+</div>
+<div class="body">
+  <div class="side" id="nav">
+    <div data-p="buttons" class="on">Buttons</div><div data-p="sticks">Sticks</div><div>Triggers</div>
+    <div>Vibration</div><div data-p="lighting">Lighting</div><div>Motion</div><div>Audio</div><div>Settings</div>
+  </div>
+  <div class="main" id="main">
+    <div class="pad" id="pad">
+      <img src="c2.png" alt="">
+      <svg viewBox="0 0 884 584" id="grips">
+        <path d="M 96 236 C 58 290 64 322 98 350 C 126 372 158 392 202 410" fill="none" stroke="var(--grip)" stroke-width="30" stroke-linecap="round" opacity="0"/>
+        <path d="M 788 236 C 826 290 820 322 786 350 C 758 372 726 392 682 410" fill="none" stroke="var(--grip)" stroke-width="30" stroke-linecap="round" opacity="0"/>
+        <circle id="ls" cx="220" cy="170" r="10" fill="var(--accent)" opacity="0"/>
+      </svg>
+      <div class="ring" id="ringA" style="left:399px;top:126px;width:40px;height:40px"></div>
+      <div class="ring" id="ringLS" style="left:99px;top:73px;width:80px;height:80px"></div>
+    </div>
+    <div class="callout" id="coL4" style="left:40px;top:500px">Back L4 → <b id="l4v">None</b></div>
+    <div class="callout" style="left:360px;top:500px">Back R4 → <b>None</b></div>
+    <div class="live" id="live">Live input · left stick 0, 0</div>
+
+    <div class="insp">
+      <div class="page on" id="p-buttons">
+        <h2>Button mapping</h2><p class="sub">What each button sends in Profile 1</p>
+        <div class="row"><span class="k">A</span><span class="combo">A</span></div>
+        <div class="row"><span class="k">B</span><span class="combo">B</span></div>
+        <div class="row"><span class="k">X</span><span class="combo">X</span></div>
+        <div class="row"><span class="k">Y</span><span class="combo">Y</span></div>
+        <div class="row" id="rowL4"><span class="k">Back L4</span><span class="combo" id="cbL4">None</span></div>
+        <div class="row"><span class="k">Back R4</span><span class="combo">None</span></div>
+        <div class="row"><span class="k">Turbo</span><span class="combo">Off</span></div>
+        <div class="menu" id="menuL4" style="top:262px">
+          <div>None</div><div id="optA">A</div><div>B</div><div>X</div><div>Y</div><div>L3</div>
+        </div>
+      </div>
+      <div class="page" id="p-sticks">
+        <h2>Left stick</h2><p class="sub">Deadzone and response curve</p>
+        <div class="slider"><div class="lbl"><span>Inner deadzone</span><b id="dzv">6%</b></div>
+          <div class="track" id="dzt"><div class="fill" id="dzf" style="width:12%"></div><div class="knob" id="dzk" style="left:12%"></div></div></div>
+        <div class="slider"><div class="lbl"><span>Outer deadzone</span><b>96%</b></div>
+          <div class="track"><div class="fill" style="width:96%"></div><div class="knob" style="left:96%"></div></div></div>
+        <svg viewBox="0 0 340 220" width="340" height="220" style="margin-top:6px">
+          <rect x="0.5" y="0.5" width="339" height="219" rx="6" fill="var(--surface)" stroke="var(--line)"/>
+          <path d="M 85 0 V 220 M 170 0 V 220 M 255 0 V 220 M 0 55 H 340 M 0 110 H 340 M 0 165 H 340" stroke="var(--line)"/>
+          <path id="curve" d="M 20 200 C 120 200 200 120 320 20" fill="none" stroke="var(--accent)" stroke-width="3"/>
+          <circle id="cp" cx="150" cy="150" r="7" fill="var(--fg)"/>
+        </svg>
+      </div>
+      <div class="page" id="p-lighting">
+        <h2>Lighting</h2><p class="sub">Grip lights, solid colour</p>
+        <div class="swatches" id="sws">
+          <div class="sw on" style="background:#ffd21a"></div><div class="sw" style="background:#ff3b3b"></div>
+          <div class="sw" style="background:#3bb2ff"></div><div class="sw" id="swP" style="background:#8b5cf6"></div>
+          <div class="sw" style="background:#5fd068"></div><div class="sw" style="background:#ffffff"></div>
+        </div>
+        <div class="slider"><div class="lbl"><span>Brightness</span><b>80%</b></div>
+          <div class="track"><div class="fill" style="width:80%"></div><div class="knob" style="left:80%"></div></div></div>
+        <div class="row"><span class="k">Effect</span><span class="combo">Solid</span></div>
+        <div class="row"><span class="k">Light profile</span><span class="combo">32</span></div>
+      </div>
+    </div>
+
+    <div class="sheet" id="sheet"><div class="card">
+      <h2>Write 3 changes to Profile 1</h2>
+      <ul>
+        <li><span>Back L4</span><span>None → A</span></li>
+        <li><span>Left stick inner deadzone</span><span>6% → 9%</span></li>
+        <li><span>Grip lights</span><span>Yellow → Purple</span></li>
+      </ul>
+      <p class="note">All other settings stay exactly as they are on the pad.</p>
+      <p class="note">Backup saved first: ~/.local/share/gamesir-rs/backups/</p>
+      <div class="prog"><div id="bar"></div></div>
+      <div class="status" id="st">Writing…</div>
+    </div></div>
+  </div>
+</div>
+<div class="bottom">
+  <span class="changes" id="chg">No unsaved changes</span>
+  <span class="btn ml">Revert</span><span class="btn primary" id="save">Save to pad</span>
+</div>
+<div class="cursor" id="cur"><svg viewBox="0 0 22 22" width="22" height="22"><path d="M3 2 L3 18 L7.5 14 L10.5 20.5 L13 19.4 L10 13 L16 13 Z" fill="#fff" stroke="#111" stroke-width="1.2"/></svg></div>
+<div class="click" id="clk"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+async function moveTo(el, dx = 0, dy = 0) { const [x, y] = center(el); $('cur').style.left = (x + dx - 3) + 'px'; $('cur').style.top = (y + dy - 2) + 'px'; await sleep(600); }
+async function click() { const c = $('clk'); const r = $('cur').getBoundingClientRect(); c.style.left = (r.left + 3) + 'px'; c.style.top = (r.top + 2) + 'px'; c.classList.remove('go'); void c.offsetWidth; c.classList.add('go'); await sleep(160); }
+function page(p) { document.querySelectorAll('#nav div').forEach(d => d.classList.toggle('on', d.dataset.p === p));
+  document.querySelectorAll('.page').forEach(d => d.classList.toggle('on', d.id === 'p-' + p)); }
+let changes = 0;
+function bump() { changes++; $('chg').innerHTML = `<b>${changes} unsaved change${changes > 1 ? 's' : ''}</b>`; }
+const grips = document.querySelectorAll('#grips path');
+let liveOn = false, t0 = 0;
+function liveLoop(t) { if (liveOn) { const a = (t - t0) / 420; const x = Math.cos(a) * 34, y = Math.sin(a * 1.3) * 34;
+  $('ls').setAttribute('cx', 220 + x); $('ls').setAttribute('cy', 170 + y);
+  $('live').textContent = `Live input · left stick ${Math.round(x * 963)}, ${Math.round(-y * 963)}`; } requestAnimationFrame(liveLoop); }
+requestAnimationFrame(liveLoop);
+
+window.run = async function () {
+  await sleep(900);
+  // Buttons: map back L4 to A
+  await moveTo($('cbL4')); await click();
+  $('menuL4').style.display = 'block'; await sleep(350);
+  await moveTo($('optA')); $('optA').classList.add('hi'); await sleep(200); await click();
+  $('menuL4').style.display = 'none'; $('cbL4').textContent = 'A'; $('rowL4').classList.add('edited');
+  $('coL4').classList.add('edit'); $('l4v').textContent = 'A'; $('ringA').classList.add('show'); bump();
+  await sleep(1100); $('ringA').classList.remove('show');
+  // Sticks: live input + deadzone
+  await moveTo(document.querySelector('[data-p=sticks]')); await click(); page('sticks');
+  $('ls').setAttribute('opacity', 1); $('ringLS').classList.add('show'); liveOn = true; t0 = performance.now();
+  await sleep(500);
+  await moveTo($('dzk')); await click();
+  const tr = $('dzt').getBoundingClientRect();
+  for (let i = 0; i <= 12; i++) { const pct = 12 + i * 0.5; $('dzk').style.left = pct + '%'; $('dzf').style.width = pct + '%';
+    $('dzv').textContent = Math.round(pct / 2) + '%'; $('cur').style.transition = 'none';
+    $('cur').style.left = (tr.left + tr.width * pct / 100 - 3) + 'px'; await sleep(45); }
+  $('cur').style.transition = ''; bump();
+  await moveTo($('cp')); await click();
+  for (let i = 0; i <= 10; i++) { const cx = 150 + i * 3, cy = 150 + i * 3; $('cp').setAttribute('cx', cx); $('cp').setAttribute('cy', cy);
+    $('curve').setAttribute('d', `M 20 200 C ${cx - 30} 200 ${cx + 50} ${cy - 30} 320 20`); await sleep(40); }
+  await sleep(700); liveOn = false; $('ringLS').classList.remove('show'); $('ls').setAttribute('opacity', 0);
+  $('live').textContent = 'Live input · left stick 0, 0';
+  // Lighting: grips to purple
+  await moveTo(document.querySelector('[data-p=lighting]')); await click(); page('lighting');
+  grips.forEach(g => g.setAttribute('opacity', 1)); await sleep(400);
+  await moveTo($('swP')); await click();
+  document.querySelectorAll('.sw').forEach(s => s.classList.remove('on')); $('swP').classList.add('on');
+  document.documentElement.style.setProperty('--grip', '#8b5cf6'); bump();
+  await sleep(1300);
+  // Save
+  await moveTo($('save')); await click();
+  $('sheet').style.display = 'flex'; await sleep(700);
+  $('bar').style.width = '100%'; await sleep(1500);
+  $('st').textContent = 'Reading back from the pad…'; await sleep(800);
+  $('st').textContent = '✓ Saved to Profile 1 and verified'; $('st').classList.add('ok');
+  await sleep(1400);
+  $('sheet').style.display = 'none'; $('chg').textContent = 'No unsaved changes';
+  document.querySelectorAll('.edited').forEach(e => e.classList.remove('edited'));
+  await sleep(1000);
+  window.done = true;
+};
+</script>
+</body>
+</html>
