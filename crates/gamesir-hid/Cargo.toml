@@ -6,3 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+gamesir-proto = { path = "../gamesir-proto" }
+rustix = { version = "1.1.6", features = ["fs", "event"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
