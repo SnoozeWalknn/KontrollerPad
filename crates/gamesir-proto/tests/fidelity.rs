@@ -451,3 +451,73 @@ fn any_output_value_encodes() {
         [1, 1, 1, 255, 255, 255, 255, 0, 0, 0, 0, 0xfe]
     );
 }
+
+// When `dead_en == 0` and `linear_module_en != 0`, `s` shows the default deadzone (5/100/0/100) while
+// `u` reads curve percentages against the raw disabled `dead_module` bytes (prettified 5314-5361).
+// We use `Deadzone::OFF` consistently for both display and `Deadzone` edits, so enabling a disabled
+// deadzone does not collapse active curve points against stale/zeroed bytes.
+#[test]
+fn disabled_deadzone_reencodes_curve_from_defaults() {
+    // Left stick: dead_en = 0 with zeroed dead_module bytes, curve enabled with points at (25,25)
+    // (50,50) (75,75) percent of `Deadzone::OFF` (5..100 / 0..100).
+    let base = with(
+        &pad_bank_1(),
+        &[
+            (STICK_DEAD_EN, 0),
+            (553, 0),
+            (554, 0),
+            (555, 0),
+            (556, 0),
+            (STICK_LINEAR_EN, 1),
+            (562, 54),
+            (563, 64),
+            (564, 121),
+            (565, 128),
+            (566, 188),
+            (567, 191),
+        ],
+    );
+    let profile = Profile::decode(&base);
+    let Value::Deadzone(shown_dz) = profile.get(FieldId::Deadzone(LEFT)) else {
+        panic!("not a deadzone")
+    };
+    let Value::Curve(shown_curve) = profile.get(FieldId::Curve(LEFT)) else {
+        panic!("not a curve")
+    };
+    assert_eq!(
+        shown_curve.points.map(|p| p.percent(&shown_dz)),
+        [(25, 25), (50, 50), (75, 75)]
+    );
+
+    // Editing begin from 5 to 10 (leaving anti-deadzone at 0..100) re-encodes x from 5..100 -> 10..100
+    // and preserves y bytes without collapsing them from [0, 0, 0, 0].
+    let edit_x = Deadzone {
+        begin: 10,
+        end: 100,
+        anti_begin: 0,
+        anti_end: 100,
+    };
+    let img = Profile::apply(&base, &[(FieldId::Deadzone(LEFT), Value::Deadzone(edit_x))]);
+    assert_eq!(img.bytes()[552..557], [1, 10, 100, 0, 100]);
+    assert_eq!(img.bytes()[STICK_POINTS], [43, 64, 113, 128, 184, 191]);
+    let Value::Curve(after) = Profile::decode(&img).get(FieldId::Curve(LEFT)) else {
+        panic!("not a curve")
+    };
+    assert_eq!(
+        after.points.map(|p| p.percent(&edit_x)),
+        [(25, 25), (50, 50), (75, 75)]
+    );
+
+    // Editing both axes re-encodes both from `Deadzone::OFF`.
+    let edit_both = Deadzone {
+        begin: 10,
+        end: 100,
+        anti_begin: 10,
+        anti_end: 100,
+    };
+    let img = Profile::apply(
+        &base,
+        &[(FieldId::Deadzone(LEFT), Value::Deadzone(edit_both))],
+    );
+    assert_eq!(img.bytes()[STICK_POINTS], [43, 43, 113, 113, 184, 184]);
+}

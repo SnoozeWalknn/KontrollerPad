@@ -247,13 +247,13 @@ pub(super) fn decode_deadzone(img: &[u8], a: Analog) -> Deadzone {
 pub(super) fn encode_deadzone(img: &mut [u8], a: Analog, dz: &Deadzone) {
     let d = a.dead();
     let l = a.linear();
-    // The official app reads point percentages against the stored range even while `dead_en` is clear
-    // (`u`, prettified 5342-5347).
-    let old = [img[d + 1], img[d + 2], img[d + 3], img[d + 4]];
+    // Use `decode_deadzone` (`Deadzone::OFF` when `dead_en == 0`), matching `CurvePoint::percent`,
+    // instead of the official `u` bug that reads raw disabled `dead_module` bytes (prettified 5343-5361).
+    let old = decode_deadzone(img, a);
     if img[l] != 0 {
         let axes = [
-            (old[0], old[1], dz.begin, dz.end),
-            (old[2], old[3], dz.anti_begin, dz.anti_end),
+            (old.begin, old.end, dz.begin, dz.end),
+            (old.anti_begin, old.anti_end, dz.anti_begin, dz.anti_end),
         ];
         for (axis, (lo, hi, new_lo, new_hi)) in axes.into_iter().enumerate() {
             if (lo, hi) == (new_lo, new_hi) {
@@ -265,7 +265,7 @@ pub(super) fn encode_deadzone(img: &mut [u8], a: Analog, dz: &Deadzone) {
             }
         }
     }
-    enable(&mut img[d]);
+    img[d] = 1;
     img[d + 1..d + 5].copy_from_slice(&[dz.begin, dz.end, dz.anti_begin, dz.anti_end]);
 }
 
@@ -295,20 +295,18 @@ pub(super) fn decode_curve(img: &[u8], a: Analog) -> Curve {
     }
 }
 
-/// Writes `c` and enables the curve (`h`); enabling also writes the fixed end points.
+/// Writes `c` and enables the curve (`h`), writing the fixed end points (0, 0) and (255, 255).
 pub(super) fn encode_curve(img: &mut [u8], a: Analog, c: &Curve) {
     let l = a.linear();
-    if img[l] == 0 {
-        img[l] = 1;
-        img[l + POINT_1..l + POINT_1 + 2].copy_from_slice(&[0, 0]);
-        img[l + POINT_5..l + POINT_5 + 2].copy_from_slice(&[255, 255]);
-    }
+    img[l] = 1;
     img[l + STATUS] = c.kind;
     img[l + DATA] = c.curvature;
+    img[l + POINT_1..l + POINT_1 + 2].copy_from_slice(&[0, 0]);
     for (i, p) in c.points.iter().enumerate() {
         img[l + POINTS.start + 2 * i] = p.x;
         img[l + POINTS.start + 2 * i + 1] = p.y;
     }
+    img[l + POINT_5..l + POINT_5 + 2].copy_from_slice(&[255, 255]);
 }
 
 /// The output as the official app shows it; `map` is the `map_module` slice, `default_kind` the
@@ -350,7 +348,7 @@ pub(super) fn decode_output(map: &[u8], default_kind: u8) -> Output {
 
 /// Writes `o` into the `map_module` slice and enables it (`E`).
 pub(super) fn encode_output(map: &mut [u8], o: &Output) {
-    enable(&mut map[0]);
+    map[0] = 1;
     map[X_FLIP] = u8::from(o.invert_x);
     map[Y_FLIP] = u8::from(o.invert_y);
     map[RATIO] = o.axis_ratio;
@@ -362,11 +360,4 @@ pub(super) fn encode_output(map: &mut [u8], o: &Output) {
     map[LEFT] = o.wheel.left.0;
     map[RIGHT] = o.wheel.right.0;
     map[CENTER] = o.wheel.center.0;
-}
-
-/// Sets a module enable the official app tests for truth (`x && …`), keeping a set byte as stored.
-pub(super) fn enable(b: &mut u8) {
-    if *b == 0 {
-        *b = 1;
-    }
 }

@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::image::Image;
-use gamesir_proto::profile::{FieldId, KeyCode, Profile, Value};
+use gamesir_proto::profile::{
+    Analog, FieldId, KeyCode, MotionKind, Profile, Stick, Trigger, Value,
+};
 use support::{bases, field_by_path, js_get, range_bytes, records, to_value};
 
 /// App-profile paths that no field edits. A pattern covers the path itself and everything below it;
@@ -60,6 +62,26 @@ fn every_js_leaf_has_a_field() {
     );
 }
 
+/// Whether byte `i` of a `Deadzone` edit is a curve-point byte on an axis whose deadzone range did
+/// not change. `Profile::apply` preserves stored curve bytes on an unchanged axis to avoid the
+/// official app's whole-percent rounding drift (`docs/deviations.md`).
+fn is_unchanged_deadzone_curve_byte(field: FieldId, value: &Value, base: &Image, i: usize) -> bool {
+    let (FieldId::Deadzone(a), Value::Deadzone(new)) = (field, value) else {
+        return false;
+    };
+    let points = &field.byte_ranges()[1];
+    if !points.contains(&i) {
+        return false;
+    }
+    let Value::Deadzone(old) = Profile::decode(base).get(FieldId::Deadzone(a)) else {
+        unreachable!("Deadzone field always decodes to Value::Deadzone");
+    };
+    match (i - points.start) % 2 {
+        0 => (old.begin, old.end) == (new.begin, new.end),
+        _ => (old.anti_begin, old.anti_end) == (new.anti_begin, new.anti_end),
+    }
+}
+
 #[test]
 fn apply_matches_js_within_field_ranges() {
     let bases = bases();
@@ -70,17 +92,29 @@ fn apply_matches_js_within_field_ranges() {
         let base = &bases[r.base].img;
         let noop = &bases[r.base].js_noop;
         let value = to_value(r.field, &r.js_set, base);
-        let ours = Profile::apply(base, &[(r.field, value)]);
+        let ours = Profile::apply(base, &[(r.field, value.clone())]);
         for i in range_bytes(r.field) {
-            // A byte the official app writes the same with or without this edit is its lossy re-encode
-            // (`docs/deviations.md`): we keep the stored byte there.
-            let kept = r.js_bytes[i] == noop[i] && ours.bytes()[i] == base.bytes()[i];
-            assert!(
-                ours.bytes()[i] == r.js_bytes[i] || kept,
-                "{label}: byte {i} is {}, official {}",
-                ours.bytes()[i],
-                r.js_bytes[i]
-            );
+            if is_unchanged_deadzone_curve_byte(r.field, &value, base, i) {
+                assert_eq!(
+                    r.js_bytes[i], noop[i],
+                    "{label}: official changed unchanged-axis curve byte {i}"
+                );
+                assert_eq!(
+                    ours.bytes()[i],
+                    base.bytes()[i],
+                    "{label}: byte {i} on unchanged deadzone axis drifted from {}, got {}",
+                    base.bytes()[i],
+                    ours.bytes()[i]
+                );
+            } else {
+                assert_eq!(
+                    ours.bytes()[i],
+                    r.js_bytes[i],
+                    "{label}: byte {i} is {}, official {}",
+                    ours.bytes()[i],
+                    r.js_bytes[i]
+                );
+            }
         }
         // The field reads back as the official app reads its own write.
         assert_eq!(
@@ -124,10 +158,47 @@ fn decode_matches_js() {
     }
 }
 
+/// Bytes the official codec writes as a constant on every save for `f`, so they never appear in
+/// `js_bytes - js_noop`, yet an edit to `f` must write them (protocol offsets from `k`/`M`, `C`/`F`,
+/// `b`/`U`). Every other field must match the JS diff union with no extra bytes.
+fn expected_constants(f: FieldId) -> BTreeSet<usize> {
+    let dead_en = |a: Analog| match a {
+        Analog::Trigger(Trigger::Left) => 494 + 2,
+        Analog::Trigger(Trigger::Right) => 522 + 2,
+        Analog::Stick(Stick::Left) => 550 + 2,
+        Analog::Stick(Stick::Right) => 582 + 2,
+        Analog::Motion(MotionKind::Aim) => 614 + 3,
+        Analog::Motion(MotionKind::Tilt) => 647 + 3,
+    };
+    let linear_en = |a: Analog| match a {
+        Analog::Trigger(Trigger::Left) => 494 + 15,
+        Analog::Trigger(Trigger::Right) => 522 + 15,
+        Analog::Stick(Stick::Left) => 550 + 7,
+        Analog::Stick(Stick::Right) => 582 + 7,
+        Analog::Motion(MotionKind::Aim) => 614 + 8,
+        Analog::Motion(MotionKind::Tilt) => 647 + 8,
+    };
+    match f {
+        FieldId::StickRaw(Stick::Left) => [550].into(),
+        FieldId::StickRaw(Stick::Right) => [582].into(),
+        FieldId::Deadzone(a) => [dead_en(a)].into(),
+        FieldId::Curve(a) => {
+            let l = linear_en(a);
+            // `linear_module_en`, `POINT_1` (0, 0) and `POINT_5` (255, 255).
+            [l, l + 3, l + 4, l + 11, l + 12].into()
+        }
+        FieldId::StickOutput(Stick::Left) => [550 + 20].into(),
+        FieldId::StickOutput(Stick::Right) => [582 + 20].into(),
+        FieldId::MotionOutput(MotionKind::Aim) => [614 + 21].into(),
+        FieldId::MotionOutput(MotionKind::Tilt) => [647 + 21].into(),
+        _ => BTreeSet::new(),
+    }
+}
+
 /// Each field's ranges are exactly the bytes the official codec rewrites when only that field changes,
-/// plus the bytes it writes as a constant on every save (module enables such as `dead_en`, and the
-/// curve's fixed end points). Those never show up as a change, but an edit must write them when the
-/// stored byte disables the module.
+/// plus the exact per-field bytes it writes as a constant on every save (module enables such as
+/// `dead_en`, and the curve's fixed end points). Those never show up as a change, but an edit must
+/// write them when the stored byte disables the module.
 #[test]
 fn byte_ranges_are_the_bytes_js_writes() {
     let bases = bases();
@@ -150,11 +221,16 @@ fn byte_ranges_are_the_bytes_js_writes() {
         let js = touched.remove(&f.js_path()).unwrap_or_default();
         let ours: BTreeSet<usize> = range_bytes(f).into_iter().collect();
         assert!(ours.is_superset(&js), "{f:?}: misses {:?}", &js - &ours);
-        let extra = &ours - &js;
+        let expected = expected_constants(f);
         assert!(
-            extra.is_subset(&constant),
-            "{f:?}: owns bytes the official codec never writes: {:?}",
-            &extra - &constant
+            expected.is_subset(&constant),
+            "{f:?}: expected constants are not globally constant in JS: {:?}",
+            &expected - &constant
+        );
+        let extra = &ours - &js;
+        assert_eq!(
+            extra, expected,
+            "{f:?}: extra bytes in byte_ranges() do not match expected constants"
         );
     }
     assert!(

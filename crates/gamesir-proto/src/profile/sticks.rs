@@ -58,6 +58,6 @@ pub(super) fn decode_raw(b: &[u8]) -> bool {
 }
 
 pub(super) fn encode_raw(on: bool, out: &mut [u8]) {
-    super::analog::enable(&mut out[0]);
+    out[0] = 1;
     out[1] = u8::from(on);
 }
