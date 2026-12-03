@@ -13,7 +13,7 @@ use gamesir_proto::profile::{
 };
 
 use crate::model::{AppModel, Page, StagedField, StagedValue, UiMsg};
-use crate::pad_art::{self, PadVisual};
+use crate::pages;
 use crate::theme;
 
 const HEADER_HEIGHT: f32 = 60.0;
@@ -946,17 +946,17 @@ fn describe_staged(field: &StagedField, value: &StagedValue) -> (String, String)
 }
 
 fn default_stage(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
-    let visual = PadVisual::from_model(model);
-    if let Some(clicked) = pad_art::shared().show(ui, &visual)
-        && model.current_page() == Page::Buttons
-        && let Some(button) = clicked.to_button()
-    {
-        msgs.push(UiMsg::SelectButton(button));
-    }
+    msgs.extend(pages::stage(ui, model));
 }
 
-fn default_inspector(ui: &mut Ui, model: &AppModel, _msgs: &mut Vec<UiMsg>) {
+fn default_inspector(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
     let page = model.current_page();
+    match page {
+        Page::Buttons => return msgs.extend(pages::buttons::show(ui, model)),
+        Page::Sticks => return msgs.extend(pages::sticks::show(ui, model)),
+        Page::Triggers => return msgs.extend(pages::triggers::show(ui, model)),
+        _ => {}
+    }
     ui.label(
         RichText::new(page_label(page))
             .font(theme::chakra(24.0))
@@ -968,20 +968,6 @@ fn default_inspector(ui: &mut Ui, model: &AppModel, _msgs: &mut Vec<UiMsg>) {
             .font(theme::plex(15.0))
             .color(theme::DIM),
     );
-    if page == Page::Buttons {
-        ui.add_space(22.0);
-        ui.horizontal(|ui| {
-            let (ring_rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-            ui.painter()
-                .circle_stroke(ring_rect.center(), 15.0, Stroke::new(1.5_f32, theme::SEAM));
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Waiting for a press")
-                    .font(theme::plex(15.0))
-                    .color(theme::DIM),
-            );
-        });
-    }
 }
 
 /// Sentence-case tab and heading label for a [`Page`].

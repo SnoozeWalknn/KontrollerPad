@@ -3,5 +3,6 @@
 pub mod demo;
 pub mod model;
 pub mod pad_art;
+pub mod pages;
 pub mod shell;
 pub mod theme;
