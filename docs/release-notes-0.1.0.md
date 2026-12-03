@@ -8,6 +8,8 @@ private. Do not share the binary.
 - Cyclone 2 only, through the 2.4 GHz dongle in XInput mode (`3537:100B`). If
   only `3537:0575` shows up, the dongle is alone or the pad is asleep: press
   Home.
+- The USB cable is also supported (`3537:101D` and `3537:1053`), but it is
+  untested on this pad.
 - Editing the four profiles, the Shift layer and the lights.
 - Saving only the changes you make, each checked by reading it back.
 - A backup of each profile before its first write in every connection, under
@@ -42,7 +44,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 Unplug and replug the dongle afterwards. `uninstall.sh` (in the tarball or `packaging/`) removes what
 `install.sh` installed and keeps your backups. On Arch, `makepkg -si` builds
-and installs a package, udev rule included.
+and installs a package from the `v0.1.0` tag, udev rule included.
 
 ## Differences from the official app
 

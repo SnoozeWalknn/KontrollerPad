@@ -9,9 +9,6 @@ rm -f "$HOME/.local/bin/kontrollerpad" \
       "$data/applications/kontrollerpad.desktop" \
       "$data/icons/hicolor/scalable/apps/kontrollerpad.svg"
 
-command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
-command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$data/icons/hicolor" || true
-
 cat <<MSG
 Removed kontrollerpad. Your backups in $data/kontrollerpad/ were kept.
 

@@ -23,14 +23,8 @@ install -Dm755 "$bin" "$HOME/.local/bin/kontrollerpad"
 install -Dm644 "$here/kontrollerpad.desktop" "$data/applications/kontrollerpad.desktop"
 install -Dm644 "$here/icon.svg" "$data/icons/hicolor/scalable/apps/kontrollerpad.svg"
 
-command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
-command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$data/icons/hicolor" || true
-
-cat <<MSG
-Installed kontrollerpad to $HOME/.local/bin/kontrollerpad.
-
-To let your user open the controller without root, run these yourself:
-  sudo install -Dm644 '$here/70-gamesir.rules' /etc/udev/rules.d/70-gamesir.rules
-  sudo udevadm control --reload-rules && sudo udevadm trigger
-Then unplug and replug the dongle.
-MSG
+printf 'Installed kontrollerpad to %s.\n\n' "$HOME/.local/bin/kontrollerpad"
+echo "To let your user open the controller without root, run these yourself:"
+printf '  sudo install -Dm644 %q /etc/udev/rules.d/70-gamesir.rules\n' "$here/70-gamesir.rules"
+echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
+echo "Then unplug and replug the dongle."

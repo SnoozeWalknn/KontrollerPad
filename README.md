@@ -28,6 +28,8 @@ Plug in the 2.4 GHz dongle and put the pad in XInput mode. The pad answers as
 `3537:100B`. If kontrollerpad only sees `3537:0575`, the dongle is alone or the pad is
 asleep: press Home.
 
+The USB cable is also supported (`3537:101D` and `3537:1053`), but it is untested on this pad.
+
 To try the app without a controller, run `kontrollerpad --demo`.
 
 ## Install
@@ -46,7 +48,8 @@ rule so your user can open the controller; run them yourself.
 backups.
 
 On Arch you can build a package with `makepkg -si` instead; it installs the
-udev rule as well.
+udev rule as well. The `PKGBUILD` builds the tagged release `v0.1.0` from the
+private repository, so it works once that release exists.
 
 ## Diagnostics
 

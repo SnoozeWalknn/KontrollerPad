@@ -7,7 +7,7 @@ arch=('x86_64')
 url='https://github.com/SnoozeWalknn/KontrollerPad'
 license=('LicenseRef-UNLICENSED')
 depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'libglvnd')
-makedepends=('cargo')
+makedepends=('cargo' 'git')
 options=('!lto')
 source=("$pkgname::git+ssh://git@github.com/SnoozeWalknn/KontrollerPad.git#tag=v$pkgver")
 sha256sums=('SKIP')

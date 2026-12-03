@@ -6,5 +6,6 @@ Comment=Configure the GameSir Cyclone 2 controller
 Exec=kontrollerpad
 Icon=kontrollerpad
 Terminal=false
+StartupWMClass=kontrollerpad
 Categories=Settings;HardwareSettings;
 Keywords=gamesir;cyclone;controller;gamepad;
