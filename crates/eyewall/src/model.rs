@@ -127,6 +127,8 @@ pub struct AppModel {
     pending_saves: HashMap<Bank, (Image, Vec<(StagedField, StagedValue)>)>,
     pending_restores: HashSet<Bank>,
     save_phase: Option<(Bank, SavePhase)>,
+    save_batch: Option<SaveBatch>,
+    last_saved_count: Option<usize>,
     save_error: Option<String>,
     session_error: Option<String>,
     key_state: Option<KeyState>,
@@ -149,6 +151,8 @@ impl Default for AppModel {
             pending_saves: HashMap::new(),
             pending_restores: HashSet::new(),
             save_phase: None,
+            save_batch: None,
+            last_saved_count: None,
             save_error: None,
             session_error: None,
             key_state: None,
@@ -170,7 +174,8 @@ impl AppModel {
         self.session_error = None;
         self.pending_saves.clear();
         self.pending_restores.clear();
-        self.clear_terminal_save_phase();
+        self.save_batch = None;
+        self.save_phase = None;
     }
 
     /// Processes a [`DeviceEvent`] from the background worker.
@@ -191,6 +196,14 @@ impl AppModel {
                 self.holders.clear();
                 self.pending_saves.clear();
                 self.pending_restores.clear();
+                self.save_batch = None;
+                // The worker reports `Failed` before `Disconnected`; only progress is dropped.
+                if !matches!(
+                    self.save_phase,
+                    Some((_, SavePhase::Saved | SavePhase::Failed(_)))
+                ) {
+                    self.save_phase = None;
+                }
             }
         }
         Vec::new()
@@ -411,6 +424,11 @@ impl AppModel {
         self.save_phase.as_ref().map(|(b, p)| (*b, p))
     }
 
+    /// How many staged changes the last completed Save wrote (all of its banks together).
+    pub fn last_saved_count(&self) -> Option<usize> {
+        self.last_saved_count
+    }
+
     pub fn save_error(&self) -> Option<&str> {
         self.save_error.as_deref()
     }
@@ -585,20 +603,33 @@ impl AppModel {
     }
 
     fn handle_save_progress(&mut self, bank: Bank, phase: SavePhase) -> Vec<Command> {
+        let batch_failed = self.save_batch.is_some_and(|b| b.failed);
         match &phase {
             SavePhase::BackingUp | SavePhase::Writing(_) | SavePhase::Checking => {
-                self.save_error = None;
-                self.save_phase = Some((bank, phase));
+                // A failed half of a combined save stays on screen while the other half runs.
+                if !batch_failed {
+                    self.save_error = None;
+                    self.save_phase = Some((bank, phase));
+                }
                 Vec::new()
             }
             SavePhase::Saved => {
-                self.save_error = None;
-                self.save_phase = Some((bank, SavePhase::Saved));
                 if let Some((saved_image, saved_entries)) = self.pending_saves.remove(&bank) {
                     self.images.insert(bank, saved_image);
                     self.staged.retain(|entry| !saved_entries.contains(entry));
+                    if self.pending_saves.is_empty()
+                        && let Some(batch) = self.save_batch.take()
+                        && !batch.failed
+                    {
+                        self.save_error = None;
+                        self.save_phase = Some((batch.label_bank, SavePhase::Saved));
+                        self.last_saved_count = Some(batch.count);
+                    }
                     Vec::new()
                 } else {
+                    self.save_error = None;
+                    self.save_phase = Some((bank, SavePhase::Saved));
+                    self.last_saved_count = None;
                     self.pending_restores.remove(&bank);
                     self.staged.retain(|(sf, _)| match sf {
                         StagedField::Profile(b, _) => *b != bank,
@@ -612,6 +643,12 @@ impl AppModel {
             SavePhase::Failed(err) => {
                 self.pending_saves.remove(&bank);
                 self.pending_restores.remove(&bank);
+                if let Some(batch) = &mut self.save_batch {
+                    batch.failed = true;
+                    if self.pending_saves.is_empty() {
+                        self.save_batch = None;
+                    }
+                }
                 self.save_error = Some(err.clone());
                 self.save_phase = Some((bank, phase));
                 Vec::new()
@@ -761,6 +798,28 @@ impl AppModel {
 
         if !cmds.is_empty() {
             self.save_error = None;
+            let banks: Vec<Bank> = cmds
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    Command::Save { image, .. } => Some(image.bank()),
+                    _ => None,
+                })
+                .collect();
+            let label_bank = if banks.contains(&active) {
+                active
+            } else {
+                Bank::Light
+            };
+            let count = banks
+                .iter()
+                .filter_map(|b| self.pending_saves.get(b))
+                .map(|(_, entries)| entries.len())
+                .sum();
+            self.save_batch = Some(SaveBatch {
+                label_bank,
+                count,
+                failed: false,
+            });
         }
         cmds
     }
@@ -939,6 +998,16 @@ impl AppModel {
 
 fn slot_one() -> Slot {
     Slot::new(1).expect("slot 1 is valid")
+}
+
+/// The banks one Save wrote, reported to the user as a single save.
+#[derive(Clone, Copy, Debug)]
+struct SaveBatch {
+    /// The bank the button names when done: the active profile, or Light for a light-only save.
+    label_bank: Bank,
+    /// Staged changes across every bank of the save.
+    count: usize,
+    failed: bool,
 }
 
 pub fn bank_label(bank: Bank) -> String {

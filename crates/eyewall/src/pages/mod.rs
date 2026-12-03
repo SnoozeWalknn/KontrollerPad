@@ -29,7 +29,9 @@ pub fn stage(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
     let mut msgs = Vec::new();
     let canvas = ui.available_rect_before_wrap();
     let art = pad_art::shared();
-    let clicked = art.show(ui, &PadVisual::from_model(model));
+    let mut visual = PadVisual::from_model(model);
+    visual.draw_in = crate::shell::draw_in(ui.ctx());
+    let clicked = art.show(ui, &visual);
     if model.current_page() != Page::Buttons {
         return msgs;
     }

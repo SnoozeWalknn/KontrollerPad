@@ -239,6 +239,49 @@ pub struct PadVisual {
     pub light: Color32,
     /// Whether the grip lights are illuminated.
     pub grips_on: bool,
+    /// Seconds since connect while the outline strokes draw themselves in; `None` once drawn.
+    /// The grip lights stay off until the draw-in completes.
+    pub draw_in: Option<f32>,
+}
+
+/// How long one stroke takes to draw in (the mockup's 1100 ms `stroke-dashoffset` transition).
+pub const DRAW_IN_SECS: f32 = 1.1;
+/// Stroke `i` starts `(i % 24) × 22 ms` after connect, as in the mockup.
+const DRAW_IN_STAGGER_SECS: f32 = 0.022;
+const DRAW_IN_STAGGER_SLOTS: usize = 24;
+/// From connect until the last stroke is fully drawn.
+pub const DRAW_IN_TOTAL_SECS: f32 =
+    DRAW_IN_SECS + DRAW_IN_STAGGER_SECS * (DRAW_IN_STAGGER_SLOTS - 1) as f32;
+
+/// Drawn fraction of shape `index`'s strokes `elapsed` seconds after connect, eased like the
+/// mockup's `cubic-bezier(0.22, 1, 0.36, 1)` (ease-out quint).
+fn draw_in_fraction(index: usize, elapsed: f32) -> f32 {
+    let delay = (index % DRAW_IN_STAGGER_SLOTS) as f32 * DRAW_IN_STAGGER_SECS;
+    let t = ((elapsed - delay) / DRAW_IN_SECS).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(5)
+}
+
+/// The leading `fraction` of a polyline's length (closing segment included when `closed`).
+fn partial_polyline(mut pts: Vec<Pos2>, closed: bool, fraction: f32) -> Vec<Pos2> {
+    if closed && let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+    let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut left = total * fraction;
+    let mut out = Vec::with_capacity(pts.len());
+    out.push(pts[0]);
+    for w in pts.windows(2) {
+        let len = w[0].distance(w[1]);
+        if len >= left {
+            if len > 0.0 {
+                out.push(w[0].lerp(w[1], left / len));
+            }
+            break;
+        }
+        left -= len;
+        out.push(w[1]);
+    }
+    out
 }
 
 impl Default for PadVisual {
@@ -249,6 +292,7 @@ impl Default for PadVisual {
             ls_offset: Vec2::ZERO,
             light: Color32::TRANSPARENT,
             grips_on: false,
+            draw_in: None,
         }
     }
 }
@@ -293,6 +337,7 @@ impl PadVisual {
             ls_offset,
             light,
             grips_on,
+            draw_in: None,
         }
     }
 }
@@ -554,7 +599,7 @@ impl PadArt {
         let shell_color = shell_fill_color(state.light, state.grips_on);
         let logo_color = srgb_premultiplied([theme::DIM.r(), theme::DIM.g(), theme::DIM.b()], 0.5);
 
-        for shape in &self.shapes {
+        for (index, shape) in self.shapes.iter().enumerate() {
             if shape.style == ShapeStyle::Hidden {
                 continue;
             }
@@ -632,8 +677,13 @@ impl PadArt {
                 )));
             }
 
+            // Glyphs and the logo have no strokes; every outline draws itself in on connect.
+            let drawn = state
+                .draw_in
+                .map_or(1.0, |elapsed| draw_in_fraction(index, elapsed));
             if let Some(color) = stroke_color
                 && stroke_w > 0.0
+                && drawn > 0.0
             {
                 let stroke = Stroke::new(stroke_w, color);
                 for subpath in &shape.strokes {
@@ -650,7 +700,9 @@ impl PadArt {
                             )
                         })
                         .collect();
-                    let path_shape = if subpath.closed {
+                    let path_shape = if drawn < 1.0 {
+                        PathShape::line(partial_polyline(pts, subpath.closed, drawn), stroke)
+                    } else if subpath.closed {
                         PathShape::closed_line(pts, stroke)
                     } else {
                         PathShape::line(pts, stroke)
@@ -662,7 +714,7 @@ impl PadArt {
 
         // Grip lights drawn last over the shell in the art's own SVG coordinates.
         let light_rgb = [state.light.r(), state.light.g(), state.light.b()];
-        if state.grips_on && light_rgb != [0, 0, 0] {
+        if state.grips_on && state.draw_in.is_none() && light_rgb != [0, 0, 0] {
             for layer in &self.grip_layers {
                 let color = srgb_premultiplied(light_rgb, layer.alpha);
                 painter.add(Shape::mesh(transform_mesh(

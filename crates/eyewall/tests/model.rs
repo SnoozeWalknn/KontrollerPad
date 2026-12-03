@@ -1028,3 +1028,92 @@ fn light_rgb_follows_re_edited_staged_zone() {
     ));
     assert_eq!(model.light_rgb(), [200, 100, 50]);
 }
+
+#[test]
+fn combined_profile_and_light_save_ends_saved_to_profile() {
+    let mut model = AppModel::default();
+    let p1 = Bank::Profile(slot(1));
+    load_bank(&mut model, p1, blank_profile_bytes());
+    load_bank(&mut model, Bank::Light, blank_light_bytes());
+
+    model.on_ui(UiMsg::Edit(FieldId::KeyTurbo(Button::A), Value::Turbo(10)));
+    model.on_ui(UiMsg::Edit(FieldId::KeyTurbo(Button::B), Value::Turbo(8)));
+    model.on_ui(UiMsg::EditLight(
+        LightField::Frame {
+            slot: 0,
+            frame: 0,
+            zone: Zone::LeftGrip,
+        },
+        LightValue::Rgb([10, 20, 30]),
+    ));
+    assert_eq!(model.on_ui(UiMsg::Save).len(), 2);
+
+    for bank in [p1, Bank::Light] {
+        for phase in [SavePhase::BackingUp, SavePhase::Checking, SavePhase::Saved] {
+            model.on_device(DeviceEvent::SaveProgress { bank, phase });
+            if bank == p1
+                && model
+                    .save_phase()
+                    .is_some_and(|(_, p)| *p == SavePhase::Saved)
+            {
+                panic!("Saved shown before the Light half finished");
+            }
+        }
+    }
+    assert_eq!(model.save_label(), "Saved to Profile 1");
+    assert_eq!(model.last_saved_count(), Some(3));
+    assert!(!model.is_saving());
+}
+
+#[test]
+fn failure_in_combined_save_is_not_overwritten_by_the_other_half() {
+    let mut model = AppModel::default();
+    let p1 = Bank::Profile(slot(1));
+    load_bank(&mut model, p1, blank_profile_bytes());
+    load_bank(&mut model, Bank::Light, blank_light_bytes());
+    model.on_ui(UiMsg::Edit(FieldId::KeyTurbo(Button::A), Value::Turbo(10)));
+    model.on_ui(UiMsg::EditLight(
+        LightField::Frame {
+            slot: 0,
+            frame: 0,
+            zone: Zone::LeftGrip,
+        },
+        LightValue::Rgb([10, 20, 30]),
+    ));
+    model.on_ui(UiMsg::Save);
+    model.on_device(DeviceEvent::SaveProgress {
+        bank: p1,
+        phase: SavePhase::Failed("write Profile 1: timeout".into()),
+    });
+    for phase in [SavePhase::BackingUp, SavePhase::Saved] {
+        model.on_device(DeviceEvent::SaveProgress {
+            bank: Bank::Light,
+            phase,
+        });
+    }
+    assert_eq!(model.save_label(), "Save failed");
+    assert_eq!(model.save_error(), Some("write Profile 1: timeout"));
+    assert_eq!(
+        model.staged().len(),
+        1,
+        "the failed profile edit stays staged"
+    );
+}
+
+#[test]
+fn reconnect_clears_in_flight_progress() {
+    let mut model = AppModel::default();
+    let p1 = Bank::Profile(slot(1));
+    load_bank(&mut model, p1, blank_profile_bytes());
+    model.on_device(DeviceEvent::SaveProgress {
+        bank: p1,
+        phase: SavePhase::Checking,
+    });
+    model.on_connect(PadInfo {
+        devnode: PathBuf::from("/dev/hidraw-test"),
+        pid: 0x100B,
+        name: "GameSir-Cyclone 2".into(),
+        uniq: "t".into(),
+    });
+    assert!(model.save_phase().is_none());
+}

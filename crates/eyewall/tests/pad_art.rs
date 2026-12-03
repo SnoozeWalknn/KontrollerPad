@@ -261,6 +261,7 @@ fn render_with_grips_pressed_selected_and_stick_offset() {
         ls_offset: Vec2::new(0.75, -0.5),
         light: Color32::from_rgb(0xFF, 0xD2, 0x1A),
         grips_on: true,
+        draw_in: None,
     };
 
     let mut harness = Harness::builder()

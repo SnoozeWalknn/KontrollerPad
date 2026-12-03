@@ -45,6 +45,7 @@ pub fn show_with(
 ) -> Vec<UiMsg> {
     let mut msgs = Vec::new();
 
+    track_draw_in(ctx, model.connected());
     show_header(ctx, model, &mut msgs);
     show_banners(ctx, model, &mut msgs);
     show_footer(ctx, model, &mut msgs);
@@ -52,6 +53,56 @@ pub fn show_with(
     show_stage_panel(ctx, model, &mut msgs, draw_stage);
 
     msgs
+}
+
+/// The tray note after a save: which changes were written, and that nothing else was.
+fn saved_note(count: Option<usize>) -> String {
+    const REST: &str = "Everything else on the controller is as it was.";
+    match count {
+        Some(1) => format!("Only your 1 change was written. {REST}"),
+        Some(n) => format!("Only your {n} changes were written. {REST}"),
+        None => format!("Only your changes were written. {REST}"),
+    }
+}
+
+/// How long the line art takes to draw itself after a controller connects, including the
+/// stagger of the last stroke ([`crate::pad_art::DRAW_IN_SECS`] plus its delay).
+const DRAW_IN_TOTAL_SECS: f64 = crate::pad_art::DRAW_IN_TOTAL_SECS as f64;
+
+#[derive(Clone, Copy, Default)]
+struct DrawIn {
+    connected: bool,
+    /// `ctx` time of the last connect, while the draw-in runs.
+    started: Option<f64>,
+}
+
+fn draw_in_id() -> egui::Id {
+    egui::Id::new("eyewall_draw_in")
+}
+
+/// Starts the draw-in on every connect and ends it once complete.
+fn track_draw_in(ctx: &egui::Context, connected: bool) {
+    let now = ctx.input(|i| i.time);
+    let mut state: DrawIn = ctx.data(|d| d.get_temp(draw_in_id())).unwrap_or_default();
+    if connected && !state.connected {
+        state.started = Some(now);
+    }
+    state.connected = connected;
+    if state.started.is_some_and(|t| now - t >= DRAW_IN_TOTAL_SECS) || !connected {
+        state.started = None;
+    }
+    if state.started.is_some() {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(draw_in_id(), state));
+}
+
+/// Seconds since the controller connected while the line art is still drawing itself;
+/// `None` once it is complete.
+pub fn draw_in(ctx: &egui::Context) -> Option<f32> {
+    let state: DrawIn = ctx.data(|d| d.get_temp(draw_in_id()))?;
+    let started = state.started?;
+    Some((ctx.input(|i| i.time) - started) as f32)
 }
 
 fn show_header(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
@@ -260,9 +311,13 @@ fn show_footer(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                         const STAGED_NOTICE: &str = "Your changes are still staged.";
                         let notice_font = theme::plex(14.0);
                         let notice_w = ui.fonts(|f| {
-                            f.layout_no_wrap(STAGED_NOTICE.to_owned(), notice_font.clone(), theme::DIM)
-                                .size()
-                                .x
+                            f.layout_no_wrap(
+                                STAGED_NOTICE.to_owned(),
+                                notice_font.clone(),
+                                theme::DIM,
+                            )
+                            .size()
+                            .x
                         });
                         let err_font = theme::plex(14.0);
                         let err_natural_w = ui.fonts(|f| {
@@ -290,11 +345,9 @@ fn show_footer(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                     } else if staged_count == 0 && is_saved {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(
-                                    "Only your changes were written. Everything else on the controller is as it was.",
-                                )
-                                .font(theme::plex(14.0))
-                                .color(theme::DIM),
+                                RichText::new(saved_note(model.last_saved_count()))
+                                    .font(theme::plex(14.0))
+                                    .color(theme::DIM),
                             )
                             .truncate(),
                         );
@@ -384,7 +437,8 @@ fn show_inspector_panel(
             );
             let inner = full.shrink(26.0);
             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                draw_inspector(ui, model, msgs);
+                // Nothing can be written while disconnected, so nothing can be edited either.
+                ui.add_enabled_ui(model.connected(), |ui| draw_inspector(ui, model, msgs));
             });
         });
 }
@@ -400,7 +454,7 @@ fn show_stage_panel(
         .show(ctx, |ui| {
             let stage_rect = ui.max_rect();
 
-            if model.connected() {
+            if model.connected() && draw_in(ctx).is_none() {
                 paint_ambient_glow(ui, stage_rect, model.light_rgb());
             }
 
@@ -413,7 +467,7 @@ fn show_stage_panel(
             );
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
-                draw_stage(ui, model, msgs);
+                ui.add_enabled_ui(model.connected(), |ui| draw_stage(ui, model, msgs));
             });
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {

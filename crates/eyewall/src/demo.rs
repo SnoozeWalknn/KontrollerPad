@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gamesir_hid::{BackupDir, DeviceHandle, HidError, PadInfo, Transport};
@@ -34,25 +35,60 @@ pub fn demo_pad_info() -> PadInfo {
 }
 
 /// A fresh per-run backup directory for `--demo`: `<tmp>/eyewall-demo-backups-<pid>-<seq>/session`,
-/// so the Settings page lists it like a real `<device>/<unix-ts>` directory.
-pub fn backup_dir() -> BackupDir {
-    static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = DEMO_SEQ.fetch_add(1, Ordering::Relaxed);
-    BackupDir::at(
-        std::env::temp_dir()
-            .join(format!("eyewall-demo-backups-{}-{seq}", std::process::id()))
-            .join("session"),
-    )
+/// so the Settings page lists it like a real `<device>/<unix-ts>` directory. Dropping it removes
+/// the whole `eyewall-demo-backups-*` directory.
+#[derive(Debug)]
+pub struct DemoBackups {
+    root: PathBuf,
+    dir: BackupDir,
+}
+
+impl DemoBackups {
+    pub fn new() -> DemoBackups {
+        static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = DEMO_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("eyewall-demo-backups-{}-{seq}", std::process::id()));
+        let dir = BackupDir::at(root.join("session"));
+        DemoBackups { root, dir }
+    }
+
+    pub fn dir(&self) -> &BackupDir {
+        &self.dir
+    }
+}
+
+impl Default for DemoBackups {
+    fn default() -> DemoBackups {
+        DemoBackups::new()
+    }
+}
+
+impl Drop for DemoBackups {
+    fn drop(&mut self) {
+        // Absent when nothing was saved; any other failure only leaves a temp dir behind.
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
 /// Spawns the real `gamesir-hid` worker thread backed by a [`FakePad`] seeded with the Task 5
 /// controller dumps, writing backups to `backups`.
 pub fn spawn(backups: BackupDir) -> DeviceHandle {
-    gamesir_hid::spawn(demo_pad_info(), Box::new(DemoTransport::new()), backups)
+    spawn_shared(backups).0
+}
+
+/// [`spawn`], also returning the pad so callers can inspect what was written to it.
+pub fn spawn_shared(backups: BackupDir) -> (DeviceHandle, Arc<Mutex<FakePad>>) {
+    let transport = DemoTransport::new();
+    let pad = transport.pad.clone();
+    (
+        gamesir_hid::spawn(demo_pad_info(), Box::new(transport), backups),
+        pad,
+    )
 }
 
 struct DemoTransport {
-    pad: FakePad,
+    pad: Arc<Mutex<FakePad>>,
     inbox: VecDeque<[u8; REPORT_LEN]>,
 }
 
@@ -72,7 +108,10 @@ impl DemoTransport {
         let mut inbox = VecDeque::new();
         inbox.push_back(initial_key_state_report());
 
-        Self { pad, inbox }
+        Self {
+            pad: Arc::new(Mutex::new(pad)),
+            inbox,
+        }
     }
 }
 
@@ -124,7 +163,8 @@ impl Transport for DemoTransport {
             self.inbox.push_back(reply);
             return Ok(());
         }
-        self.inbox.extend(self.pad.respond(r));
+        self.inbox
+            .extend(self.pad.lock().expect("demo pad lock").respond(r));
         Ok(())
     }
 
