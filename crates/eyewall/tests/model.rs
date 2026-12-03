@@ -872,3 +872,159 @@ fn saved_updates_base_image_and_preserves_mid_save_edits() {
         )]
     );
 }
+
+#[test]
+fn restore_triggers_reread_on_saved_and_updates_base_image() {
+    let mut model = AppModel::default();
+    let p1 = Bank::Profile(slot(1));
+    let pre_restore = Profile::apply(
+        &Image::new(p1, blank_profile_bytes()).unwrap(),
+        &[(FieldId::KeyTurbo(Button::A), Value::Turbo(12))],
+    );
+    load_bank(&mut model, p1, pre_restore.bytes().to_vec());
+
+    // Stage an unrelated edit before restoring.
+    model.on_ui(UiMsg::Edit(FieldId::KeyTurbo(Button::B), Value::Turbo(8)));
+
+    let backup_path = PathBuf::from("/tmp/backups/bank-1.bin");
+    let cmds = model.on_ui(UiMsg::Restore(backup_path.clone()));
+    assert_eq!(cmds, vec![Command::Restore(backup_path)]);
+    assert!(model.is_saving());
+
+    // Worker finishes restore with SavePhase::Saved (no ImageLoaded yet).
+    // Model must clear staged edits for p1 and emit Command::Reread(p1).
+    let cmds = model.on_device(DeviceEvent::SaveProgress {
+        bank: p1,
+        phase: SavePhase::Saved,
+    });
+    assert_eq!(cmds, vec![Command::Reread(p1)]);
+    assert!(model.staged().is_empty());
+    assert!(!model.is_saving());
+
+    // Worker answers reread with restored image (KeyTurbo(A) = 0, Motor::Left = 50).
+    let restored = Profile::apply(
+        &Image::new(p1, blank_profile_bytes()).unwrap(),
+        &[(FieldId::Motor(Motor::Left), Value::Motor(50))],
+    );
+    load_bank(&mut model, p1, restored.bytes().to_vec());
+
+    assert_eq!(
+        model.effective_value(p1, FieldId::KeyTurbo(Button::A)),
+        Some(Value::Turbo(0))
+    );
+    assert_eq!(
+        model.effective_value(p1, FieldId::Motor(Motor::Left)),
+        Some(Value::Motor(50))
+    );
+
+    // A subsequent edit + Save must use the restored image as base, not pre_restore.
+    model.on_ui(UiMsg::Edit(
+        FieldId::KeyToggle(Button::X),
+        Value::Bool(true),
+    ));
+    let cmds = model.on_ui(UiMsg::Save);
+    assert_eq!(cmds.len(), 1);
+    let Command::Save { image, base } = &cmds[0] else {
+        panic!("expected Command::Save");
+    };
+    assert_eq!(base, &restored);
+    assert_eq!(
+        Profile::decode(image).get(FieldId::KeyTurbo(Button::A)),
+        Value::Turbo(0)
+    );
+    assert_eq!(
+        Profile::decode(image).get(FieldId::Motor(Motor::Left)),
+        Value::Motor(50)
+    );
+}
+
+#[test]
+fn duplicate_save_while_in_flight_is_ignored_and_preserves_mid_save_edits() {
+    let mut model = AppModel::default();
+    let p1 = Bank::Profile(slot(1));
+    load_bank(&mut model, p1, blank_profile_bytes());
+
+    model.on_ui(UiMsg::Edit(FieldId::KeyTurbo(Button::A), Value::Turbo(12)));
+    let cmds = model.on_ui(UiMsg::Save);
+    assert_eq!(cmds.len(), 1);
+    // is_saving() must be true immediately after Save, before SavePhase::BackingUp arrives.
+    assert!(model.is_saving());
+
+    // Immediate double-click must not queue a second overlapping save for p1.
+    assert!(model.on_ui(UiMsg::Save).is_empty());
+
+    // Mid-save edit followed by another Save must also not overwrite the in-flight snapshot.
+    model.on_ui(UiMsg::Edit(FieldId::KeyTurbo(Button::B), Value::Turbo(20)));
+    assert!(model.on_ui(UiMsg::Save).is_empty());
+
+    // First save completes: KeyTurbo(A) is committed, KeyTurbo(B) stays staged.
+    let cmds = model.on_device(DeviceEvent::SaveProgress {
+        bank: p1,
+        phase: SavePhase::Saved,
+    });
+    assert!(cmds.is_empty());
+    assert!(!model.is_saving());
+    assert_eq!(
+        model.profile(p1).unwrap().get(FieldId::KeyTurbo(Button::A)),
+        Value::Turbo(12)
+    );
+    assert_eq!(
+        model.staged(),
+        &[(
+            StagedField::Profile(p1, FieldId::KeyTurbo(Button::B)),
+            StagedValue::Profile(Value::Turbo(20)),
+        )]
+    );
+
+    // Now Save can commit KeyTurbo(B) on top of the updated base image.
+    let cmds = model.on_ui(UiMsg::Save);
+    assert_eq!(cmds.len(), 1);
+    let Command::Save { image, base } = &cmds[0] else {
+        panic!("expected Command::Save");
+    };
+    assert_eq!(
+        Profile::decode(base).get(FieldId::KeyTurbo(Button::A)),
+        Value::Turbo(12)
+    );
+    assert_eq!(
+        Profile::decode(image).get(FieldId::KeyTurbo(Button::B)),
+        Value::Turbo(20)
+    );
+}
+
+#[test]
+fn light_rgb_follows_re_edited_staged_zone() {
+    let mut model = AppModel::default();
+    load_bank(&mut model, Bank::Light, blank_light_bytes());
+
+    model.on_ui(UiMsg::EditLight(
+        LightField::Frame {
+            slot: 0,
+            frame: 0,
+            zone: Zone::LeftGrip,
+        },
+        LightValue::Rgb([10, 20, 30]),
+    ));
+    assert_eq!(model.light_rgb(), [10, 20, 30]);
+
+    model.on_ui(UiMsg::EditLight(
+        LightField::Frame {
+            slot: 0,
+            frame: 0,
+            zone: Zone::RightGrip,
+        },
+        LightValue::Rgb([40, 50, 60]),
+    ));
+    assert_eq!(model.light_rgb(), [40, 50, 60]);
+
+    // Re-editing the already-staged LeftGrip must immediately become the active light_rgb().
+    model.on_ui(UiMsg::EditLight(
+        LightField::Frame {
+            slot: 0,
+            frame: 0,
+            zone: Zone::LeftGrip,
+        },
+        LightValue::Rgb([200, 100, 50]),
+    ));
+    assert_eq!(model.light_rgb(), [200, 100, 50]);
+}

@@ -4,11 +4,11 @@
 //! [`Command`]s to dispatch to the device worker. Keeps staged edits per bank, enforces protocol
 //! invariants (fidelity rule, deadzone-before-curve ordering, keymap/macro/light bounds), and
 //! never switches the active profile unless requested by the user.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase};
+use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase, bank_from_backup_path};
 use gamesir_proto::bank::{Bank, Slot, SwitchTarget};
 use gamesir_proto::commands::Paddle;
 use gamesir_proto::image::Image;
@@ -125,6 +125,7 @@ pub struct AppModel {
     images: HashMap<Bank, Image>,
     staged: Vec<(StagedField, StagedValue)>,
     pending_saves: HashMap<Bank, (Image, Vec<(StagedField, StagedValue)>)>,
+    pending_restores: HashSet<Bank>,
     save_phase: Option<(Bank, SavePhase)>,
     save_error: Option<String>,
     session_error: Option<String>,
@@ -145,6 +146,7 @@ impl Default for AppModel {
             images: HashMap::new(),
             staged: Vec::new(),
             pending_saves: HashMap::new(),
+            pending_restores: HashSet::new(),
             save_phase: None,
             save_error: None,
             session_error: None,
@@ -165,6 +167,7 @@ impl AppModel {
         self.firmware = None;
         self.session_error = None;
         self.pending_saves.clear();
+        self.pending_restores.clear();
         self.clear_terminal_save_phase();
     }
 
@@ -178,13 +181,14 @@ impl AppModel {
                 self.holders = holders;
             }
             DeviceEvent::SaveProgress { bank, phase } => {
-                self.handle_save_progress(bank, phase);
+                return self.handle_save_progress(bank, phase);
             }
             DeviceEvent::Disconnected => {
                 self.device = None;
                 self.key_state = None;
                 self.holders.clear();
                 self.pending_saves.clear();
+                self.pending_restores.clear();
             }
         }
         Vec::new()
@@ -281,7 +285,16 @@ impl AppModel {
             }
             UiMsg::ToggleLight(on) => vec![Command::SetLightStatus { on, frame: 0 }],
             UiMsg::Focus(focused) => vec![Command::SetFocused(focused)],
-            UiMsg::Restore(path) => vec![Command::Restore(path)],
+            UiMsg::Restore(path) => {
+                if let Some(bank) = bank_from_backup_path(&path) {
+                    if self.is_bank_in_flight(bank) {
+                        return Vec::new();
+                    }
+                    self.pending_restores.insert(bank);
+                    self.save_error = None;
+                }
+                vec![Command::Restore(path)]
+            }
             UiMsg::SetMacroRecord { paddle, on } => vec![Command::SetMacroRecord { paddle, on }],
         }
     }
@@ -405,13 +418,19 @@ impl AppModel {
     }
 
     pub fn is_saving(&self) -> bool {
-        matches!(
-            self.save_phase,
-            Some((
-                _,
-                SavePhase::BackingUp | SavePhase::Writing(_) | SavePhase::Checking
-            ))
-        )
+        !self.pending_saves.is_empty()
+            || !self.pending_restores.is_empty()
+            || matches!(
+                self.save_phase,
+                Some((
+                    _,
+                    SavePhase::BackingUp | SavePhase::Writing(_) | SavePhase::Checking
+                ))
+            )
+    }
+
+    fn is_bank_in_flight(&self, bank: Bank) -> bool {
+        self.pending_saves.contains_key(&bank) || self.pending_restores.contains(&bank)
     }
 
     pub fn image(&self, bank: Bank) -> Option<&Image> {
@@ -554,29 +573,37 @@ impl AppModel {
         }
     }
 
-    fn handle_save_progress(&mut self, bank: Bank, phase: SavePhase) {
+    fn handle_save_progress(&mut self, bank: Bank, phase: SavePhase) -> Vec<Command> {
         match &phase {
             SavePhase::BackingUp | SavePhase::Writing(_) | SavePhase::Checking => {
                 self.save_error = None;
                 self.save_phase = Some((bank, phase));
+                Vec::new()
             }
             SavePhase::Saved => {
+                self.save_error = None;
+                self.save_phase = Some((bank, SavePhase::Saved));
                 if let Some((saved_image, saved_entries)) = self.pending_saves.remove(&bank) {
                     self.images.insert(bank, saved_image);
                     self.staged.retain(|entry| !saved_entries.contains(entry));
+                    Vec::new()
                 } else {
+                    self.pending_restores.remove(&bank);
                     self.staged.retain(|(sf, _)| match sf {
                         StagedField::Profile(b, _) => *b != bank,
                         StagedField::Light(_) => bank != Bank::Light,
                     });
+                    // Restore saves bypass `pending_saves` and do not emit `ImageLoaded`, so
+                    // request a reread to synchronize `self.images[bank]` with the pad.
+                    vec![Command::Reread(bank)]
                 }
-                self.save_error = None;
-                self.save_phase = Some((bank, SavePhase::Saved));
             }
             SavePhase::Failed(err) => {
                 self.pending_saves.remove(&bank);
+                self.pending_restores.remove(&bank);
                 self.save_error = Some(err.clone());
                 self.save_phase = Some((bank, phase));
+                Vec::new()
             }
         }
     }
@@ -601,11 +628,10 @@ impl AppModel {
     }
 
     fn upsert_staged(&mut self, key: StagedField, val: StagedValue) {
-        if let Some((_, existing)) = self.staged.iter_mut().find(|(sf, _)| *sf == key) {
-            *existing = val;
-        } else {
-            self.staged.push((key, val));
-        }
+        // Move re-edited entries to the end so recency queries (e.g. `light_rgb`) follow
+        // the most recently edited field/zone.
+        self.staged.retain(|(sf, _)| *sf != key);
+        self.staged.push((key, val));
     }
 
     fn stage_profile_edit(&mut self, bank: Bank, field: FieldId, value: Value) {
@@ -690,6 +716,7 @@ impl AppModel {
 
         let profile_edits = self.profile_edits_for_save(active);
         if !profile_edits.is_empty()
+            && !self.is_bank_in_flight(active)
             && let Some(base) = self.images.get(&active).cloned()
         {
             let image = Profile::apply(&base, &profile_edits);
@@ -708,6 +735,7 @@ impl AppModel {
 
         let light_edits = self.light_edits_for_save();
         if !light_edits.is_empty()
+            && !self.is_bank_in_flight(Bank::Light)
             && let Some(base) = self.images.get(&Bank::Light).cloned()
         {
             let image = LightProfile::apply(&base, &light_edits);
