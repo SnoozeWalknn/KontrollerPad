@@ -64,6 +64,17 @@ struct SharedState {
     gone_after_op3: Option<usize>,
     /// If true, op-3 writes are acked without mutating `FakePad` (causes verify mismatch).
     drop_writes_silently: bool,
+    /// If set, silently ack op-3 writes once `op3_count` reaches this threshold (partial write).
+    drop_op3_at_index: Option<usize>,
+    /// If true, ignore op-4 reads targeting Bank 4 (lets connect finish without Bank 4 cached).
+    drop_bank4_reads: bool,
+    /// Pending unsolicited frames to deliver on the next `read()`.
+    injected_reads: VecDeque<[u8; REPORT_LEN]>,
+    /// If true, hold back op-11 (`CurrentProfile`) reply until op-13 (`SetLightStatus`) arrives,
+    /// then reply with invalid profile id 7 (`SessionEvent::Failed("read active profile: ...")`).
+    hold_bad_profile_reply_until_light: bool,
+    held_bad_profile_reply: bool,
+    saw_held_profile_request: bool,
     final_images: Vec<(Bank, Vec<u8>)>,
 }
 
@@ -96,7 +107,11 @@ impl FakeTransport {
 impl Transport for FakeTransport {
     fn write(&mut self, r: &OutReport) -> Result<(), HidError> {
         let op = r.as_bytes()[1];
+        let bank_id = r.as_bytes()[2];
         let mut st = self.state.lock().unwrap();
+        let mut drop_silently = false;
+        let mut drop_no_reply = false;
+        let mut release_bad_profile = false;
         if op == 3 {
             if st.op3_count == 0
                 && let Some(cb) = st.on_first_op3.as_mut()
@@ -109,14 +124,36 @@ impl Transport for FakeTransport {
                 self.snapshot_pad(&mut st);
                 return Err(HidError::Gone);
             }
+            if st.drop_writes_silently || st.drop_op3_at_index == Some(st.op3_count) {
+                drop_silently = true;
+            }
             st.op3_count += 1;
+        } else if op == 4 && bank_id == 4 && st.drop_bank4_reads {
+            drop_no_reply = true;
+        } else if op == 11 && st.hold_bad_profile_reply_until_light {
+            st.held_bad_profile_reply = true;
+            st.saw_held_profile_request = true;
+            drop_no_reply = true;
+        } else if op == 13 && st.held_bad_profile_reply {
+            st.held_bad_profile_reply = false;
+            st.hold_bad_profile_reply_until_light = false;
+            release_bad_profile = true;
         }
         st.sent_ops.push(op);
         st.sent_frames.push(*r);
-        let drop_silently = st.drop_writes_silently && op == 3;
         drop(st);
 
-        if drop_silently {
+        if release_bad_profile {
+            let mut bad = [0u8; REPORT_LEN];
+            bad[0] = 0x10;
+            bad[1] = 12;
+            bad[2] = 7; // unknown profile id -> SessionEvent::Failed("read active profile: ...")
+            self.inbox.push_back(bad);
+        }
+
+        if drop_no_reply {
+            // Leave inbox empty so Session times out or waits for held reply.
+        } else if drop_silently {
             let mut ack = [0u8; REPORT_LEN];
             ack[0] = 0x10;
             ack[1] = 6;
@@ -131,6 +168,12 @@ impl Transport for FakeTransport {
     }
 
     fn read(&mut self, buf: &mut [u8; 64], _timeout: Duration) -> Result<Option<usize>, HidError> {
+        {
+            let mut st = self.state.lock().unwrap();
+            while let Some(frame) = st.injected_reads.pop_front() {
+                self.inbox.push_back(frame);
+            }
+        }
         Ok(self.inbox.pop_front().map(|r| {
             *buf = r;
             REPORT_LEN
@@ -922,5 +965,200 @@ fn restore_rejects_invalid_backup_files() {
     });
 
     assert_eq!(state.lock().unwrap().op3_count, 0);
+    handle.tx.send(Command::Shutdown).unwrap();
+}
+
+#[test]
+fn restore_after_failed_verify_waits_for_reread_and_repairs_pad() {
+    let backup_root = TempDir::new().unwrap();
+    let source_dir = TempDir::new().unwrap();
+    let backups = BackupDir::at(backup_root.path().to_path_buf());
+
+    let bank = profile(4);
+    let original = sample_image(bank);
+    let restore_file = source_dir.path().join("bank-4.bin");
+    fs::write(&restore_file, original.bytes()).unwrap();
+
+    // Two-chunk edit (100 bytes): chunk 0 writes to the pad, chunk 1 is silently dropped,
+    // leaving partially written bytes on the pad when Verify fails.
+    let mut edited_bytes = original.bytes().to_vec();
+    for b in &mut edited_bytes[0..100] {
+        *b ^= 0x5A;
+    }
+    let edited = Image::new(bank, edited_bytes).unwrap();
+
+    let state = Arc::new(Mutex::new(SharedState {
+        drop_op3_at_index: Some(1),
+        ..Default::default()
+    }));
+
+    let handle = spawn(
+        pad_info("recover-restore"),
+        Box::new(FakeTransport::new(Arc::clone(&state))),
+        backups,
+    );
+    wait_for_initial_load(&handle);
+
+    // Queue the failing save and immediately queue Restore(original) behind it.
+    handle
+        .tx
+        .send(Command::Save {
+            image: edited,
+            base: original.clone(),
+        })
+        .unwrap();
+    handle.tx.send(Command::Restore(restore_file)).unwrap();
+
+    let events = recv_until(&handle, |ev| {
+        matches!(
+            ev,
+            DeviceEvent::SaveProgress {
+                bank: b,
+                phase: SavePhase::Saved
+            } if *b == bank
+        )
+    });
+
+    let failed_pos = events
+        .iter()
+        .position(|ev| {
+            matches!(
+                ev,
+                DeviceEvent::SaveProgress {
+                    bank: b,
+                    phase: SavePhase::Failed(_)
+                } if *b == bank
+            )
+        })
+        .expect("expected initial SavePhase::Failed");
+    let reread_pos = events
+        .iter()
+        .position(|ev| {
+            matches!(
+                ev,
+                DeviceEvent::Session(SessionEvent::ImageLoaded { bank: b, .. }) if *b == bank
+            )
+        })
+        .expect("expected recovery Reread ImageLoaded");
+    let saved_pos = events
+        .iter()
+        .position(|ev| {
+            matches!(
+                ev,
+                DeviceEvent::SaveProgress {
+                    bank: b,
+                    phase: SavePhase::Saved
+                } if *b == bank
+            )
+        })
+        .expect("expected Restore SavePhase::Saved");
+
+    assert!(
+        failed_pos < reread_pos && reread_pos < saved_pos,
+        "recovery reread must complete between Failed and Restore Saved: {events:?}"
+    );
+    assert_eq!(
+        pad_image_from_state(&state, bank),
+        original.bytes(),
+        "pad must be repaired back to the original backup bytes"
+    );
+
+    handle.tx.send(Command::Shutdown).unwrap();
+}
+
+#[test]
+fn unrelated_profile_read_failure_does_not_abort_loading_base() {
+    let backup_root = TempDir::new().unwrap();
+    let source_dir = TempDir::new().unwrap();
+    let backups = BackupDir::at(backup_root.path().to_path_buf());
+
+    let bank = profile(4);
+    let original = sample_image(bank);
+    let mut restored_bytes = original.bytes().to_vec();
+    restored_bytes[10] ^= 0xCC;
+    let restore_file = source_dir.path().join("bank-4.bin");
+    fs::write(&restore_file, &restored_bytes).unwrap();
+
+    // Drop Bank 4 reads during initial connect so self.images lacks Bank 4 when connect finishes.
+    let state = Arc::new(Mutex::new(SharedState {
+        drop_bank4_reads: true,
+        ..Default::default()
+    }));
+
+    let handle = spawn(
+        pad_info("narrow-fail"),
+        Box::new(FakeTransport::new(Arc::clone(&state))),
+        backups,
+    );
+
+    // Wait for initial connect to finish (CurrentProfile is the 8th and last connect job).
+    recv_until(&handle, |ev| {
+        matches!(ev, DeviceEvent::Session(SessionEvent::CurrentProfile(_)))
+    });
+
+    // Re-enable Bank 4 reads, arm a held invalid CurrentProfile reply, and trigger
+    // unsolicited ProfileChanged(48) so Session puts Goal::CurrentProfile in flight.
+    {
+        let mut st = state.lock().unwrap();
+        st.drop_bank4_reads = false;
+        st.hold_bad_profile_reply_until_light = true;
+        let mut changed = [0u8; REPORT_LEN];
+        changed[0] = 0x10;
+        changed[1] = 15;
+        changed[2] = 48; // CURRENT_BANK
+        changed[6] = 1;
+        st.injected_reads.push_back(changed);
+    }
+
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !state.lock().unwrap().saw_held_profile_request && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        state.lock().unwrap().saw_held_profile_request,
+        "expected Session to issue op-11 CurrentProfile request"
+    );
+
+    // Queue Restore (enters LoadingBase behind in-flight CurrentProfile), then send an immediate
+    // SetLightStatus command to release the bad CurrentProfile reply while LoadingBase is active.
+    handle.tx.send(Command::Restore(restore_file)).unwrap();
+    handle
+        .tx
+        .send(Command::SetLightStatus {
+            on: false,
+            frame: 0,
+        })
+        .unwrap();
+
+    let events = recv_until(&handle, |ev| {
+        matches!(
+            ev,
+            DeviceEvent::SaveProgress {
+                bank: b,
+                phase: SavePhase::Saved
+            } if *b == bank
+        )
+    });
+
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            DeviceEvent::Session(SessionEvent::Failed { what })
+                if what.starts_with("read active profile:")
+        )),
+        "expected unrelated CurrentProfile failure event in {events:?}"
+    );
+    assert!(
+        !events.iter().any(|ev| matches!(
+            ev,
+            DeviceEvent::SaveProgress {
+                bank: b,
+                phase: SavePhase::Failed(_)
+            } if *b == bank
+        )),
+        "unrelated CurrentProfile failure must not fail LoadingBase: {events:?}"
+    );
+    assert_eq!(pad_image_from_state(&state, bank), restored_bytes);
+
     handle.tx.send(Command::Shutdown).unwrap();
 }

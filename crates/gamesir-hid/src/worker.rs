@@ -92,6 +92,7 @@ pub fn spawn(info: PadInfo, transport: Box<dyn Transport>, backups: BackupDir) -
         images: HashMap::new(),
         backed_up: HashSet::new(),
         connect_pending: INITIAL_CONNECT_JOBS,
+        reread_pending: None,
         pending_ops: VecDeque::new(),
         active_save: None,
     };
@@ -142,6 +143,7 @@ struct Worker {
     images: HashMap<Bank, Image>,
     backed_up: HashSet<Bank>,
     connect_pending: usize,
+    reread_pending: Option<Bank>,
     pending_ops: VecDeque<PendingOp>,
     active_save: Option<ActiveSave>,
 }
@@ -264,10 +266,14 @@ impl Worker {
         true
     }
 
-    /// Starts the next queued Save/Restore once initial connect and any prior save have finished.
+    /// Starts the next queued Save/Restore once initial connect, any active save, and any
+    /// post-failure recovery reread have finished.
     fn maybe_start_pending(&mut self) -> bool {
         let mut started = false;
-        while self.connect_pending == 0 && self.active_save.is_none() {
+        while self.connect_pending == 0
+            && self.active_save.is_none()
+            && self.reread_pending.is_none()
+        {
             let Some(op) = self.pending_ops.pop_front() else {
                 break;
             };
@@ -278,6 +284,13 @@ impl Worker {
             }
         }
         started
+    }
+
+    /// Invalidates the cached image for `bank` and schedules a serialized recovery reread.
+    fn begin_recovery_reread(&mut self, bank: Bank) {
+        self.images.remove(&bank);
+        self.reread_pending = Some(bank);
+        self.session.request(Request::Reread(bank), Instant::now());
     }
 
     fn start_save(&mut self, image: Image, base: Image) {
@@ -472,6 +485,9 @@ impl Worker {
 
         match ev {
             SessionEvent::ImageLoaded { bank, .. } => {
+                if self.reread_pending == Some(bank) {
+                    self.reread_pending = None;
+                }
                 let waiting = matches!(
                     &self.active_save,
                     Some(ActiveSave {
@@ -570,15 +586,26 @@ impl Worker {
                         }) {
                             return false;
                         }
-                        self.session.request(Request::Reread(bank), Instant::now());
+                        self.begin_recovery_reread(bank);
                     }
                 }
             }
             SessionEvent::Failed { what } => {
+                if let Some(bank) = self.reread_pending
+                    && what.starts_with(&failed_prefix("read", bank))
+                {
+                    self.reread_pending = None;
+                }
                 let active_match = self.active_save.as_ref().map(|a| match a.stage {
-                    SaveStage::LoadingBase { .. } => (what.starts_with("read "), false),
-                    SaveStage::Writing { .. } => (what.starts_with("write "), true),
-                    SaveStage::Checking { .. } => (what.starts_with("check "), true),
+                    SaveStage::LoadingBase { .. } => {
+                        (what.starts_with(&failed_prefix("read", a.bank)), false)
+                    }
+                    SaveStage::Writing { .. } => {
+                        (what.starts_with(&failed_prefix("write", a.bank)), true)
+                    }
+                    SaveStage::Checking { .. } => {
+                        (what.starts_with(&failed_prefix("check", a.bank)), true)
+                    }
                 });
                 if let Some((true, should_reread)) = active_match
                     && let Some(active) = self.active_save.take()
@@ -590,8 +617,7 @@ impl Worker {
                         return false;
                     }
                     if should_reread {
-                        self.session
-                            .request(Request::Reread(active.bank), Instant::now());
+                        self.begin_recovery_reread(active.bank);
                     }
                 }
             }
@@ -628,5 +654,14 @@ impl Worker {
             }
         }
         let _ = self.emit(DeviceEvent::Disconnected);
+    }
+}
+
+/// Matches `Goal::describe` in `gamesir_proto::session` (`"<verb> <bank>:"`).
+fn failed_prefix(verb: &str, bank: Bank) -> String {
+    match bank {
+        Bank::Profile(slot) => format!("{verb} Profile {}:", slot.get()),
+        Bank::Shift => format!("{verb} Shift:"),
+        Bank::Light => format!("{verb} Light:"),
     }
 }
