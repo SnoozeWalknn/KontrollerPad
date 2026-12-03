@@ -31,12 +31,12 @@ const STAGE_REF_W: f32 = 900.0;
 const STAGE_REF_H: f32 = 676.0;
 const MAX_TRAY_CHIPS: usize = 4;
 
-/// Draws the complete `eyewall` window shell with default stage and inspector placeholders.
+/// Draws the complete `kontrollerpad` window shell with default stage and inspector placeholders.
 pub fn show(ctx: &egui::Context, model: &AppModel) -> Vec<UiMsg> {
     show_with(ctx, model, default_stage, default_inspector)
 }
 
-/// Draws the `eyewall` shell while delegating the stage canvas and inspector body to callers.
+/// Draws the `kontrollerpad` shell while delegating the stage canvas and inspector body to callers.
 pub fn show_with(
     ctx: &egui::Context,
     model: &AppModel,
@@ -77,7 +77,7 @@ struct DrawIn {
 }
 
 fn draw_in_id() -> egui::Id {
-    egui::Id::new("eyewall_draw_in")
+    egui::Id::new("kontrollerpad_draw_in")
 }
 
 /// Starts the draw-in on every connect and ends it once complete.

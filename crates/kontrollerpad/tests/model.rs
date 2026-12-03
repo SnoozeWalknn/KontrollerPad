@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use eyewall::model::{
+use kontrollerpad::model::{
     AppModel, Page, ResetScope, StagedField, StagedValue, UiMsg, connection_label_for_pid,
 };
 use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase};

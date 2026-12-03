@@ -1,4 +1,4 @@
-//! Pure UI-independent application state machine (`AppModel`) for `eyewall`.
+//! Pure UI-independent application state machine (`AppModel`) for `kontrollerpad`.
 //!
 //! Consumes [`DeviceEvent`]s from `gamesir-hid` and [`UiMsg`]s from the frontend, returning
 //! [`Command`]s to dispatch to the device worker. Keeps staged edits per bank, enforces protocol
@@ -35,7 +35,7 @@ const KEY_NC: KeyCode = KeyCode(255);
 /// Official `D(3)` motor default intensity from `resetProfile` (lines 12106–12111, 5650).
 const DEFAULT_MOTOR_INTENSITY: u8 = 75;
 
-/// Navigation pages in the `eyewall` window.
+/// Navigation pages in the `kontrollerpad` window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
     #[default]
@@ -114,7 +114,7 @@ pub fn connection_label_for_pid(pid: Option<u16>) -> &'static str {
     }
 }
 
-/// Pure application state for `eyewall`.
+/// Pure application state for `kontrollerpad`.
 #[derive(Clone, Debug)]
 pub struct AppModel {
     page: Page,

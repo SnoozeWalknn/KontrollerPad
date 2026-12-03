@@ -1,4 +1,4 @@
-# eyewall — native Rust replacement for GameSir Connect (Cyclone 2)
+# KontrollerPad — native Rust replacement for GameSir Connect (Cyclone 2)
 
 Status: draft, awaiting approval · 2026-12-03
 
@@ -159,7 +159,7 @@ Save. Rules:
   places replies by offset alone, which corrupts images if lumen or another
   reader is active. The app detects other processes holding the node
   (`/proc/*/fd`) and shows a non-blocking warning.
-- `eyewall` — eframe/egui GUI binary. All HID I/O on a dedicated device
+- `kontrollerpad` — eframe/egui GUI binary. All HID I/O on a dedicated device
   thread; UI talks to it over channels and never blocks on the device.
 
 ### Parity harness (`tools/parity/`)
@@ -190,7 +190,7 @@ calibration). Test device: Cyclone 2 via 2.4 GHz dongle, `3537:0575`.
    official app on the same pad; re-encode with no edits and require identity
    with the raw read (Fidelity rule 1 makes this hold).
 2. Before the app's first write to any slot, save the raw slot bytes to
-   `~/.local/share/eyewall/backups/<serial-or-pid>/<timestamp>/`; offer
+   `~/.local/share/kontrollerpad/backups/<serial-or-pid>/<timestamp>/`; offer
    restore from the UI.
 3. Write tests use **Profile 4** as the scratch slot (user, 2026-12-03): back
    up, write each field class, read back, compare, restore original. Lighting

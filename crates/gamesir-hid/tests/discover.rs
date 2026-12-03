@@ -145,5 +145,5 @@ fn discover_skips_unknown_gamesir_pid() {
 
 #[test]
 fn discover_in_missing_root_is_empty() {
-    assert!(discover_in(Path::new("/nonexistent/eyewall/hidraw")).is_empty());
+    assert!(discover_in(Path::new("/nonexistent/kontrollerpad/hidraw")).is_empty());
 }

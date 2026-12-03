@@ -5,9 +5,9 @@ use egui::accesskit::Role;
 use egui::{Pos2, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use eyewall::model::{AppModel, Page, UiMsg};
-use eyewall::shell;
-use eyewall::theme;
+use kontrollerpad::model::{AppModel, Page, UiMsg};
+use kontrollerpad::shell;
+use kontrollerpad::theme;
 use gamesir_hid::{BackupDir, Command, DeviceEvent, PadInfo};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::consts::{LIGHT_LEN, PROFILE_LEN, REPORT_LEN, REPORT_STATE};
@@ -185,7 +185,7 @@ fn settings_shows_both_firmware_versions() {
 
 #[test]
 fn settings_restore_sends_the_backup() {
-    let root = std::env::temp_dir().join(format!("eyewall-pages-rest-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("kontrollerpad-pages-rest-{}", std::process::id()));
     let session = root.join("1764720000");
     std::fs::create_dir_all(&session).unwrap();
     let file = session.join("bank-1.bin");

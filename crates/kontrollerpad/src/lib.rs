@@ -1,4 +1,4 @@
-//! Pure application state, theme, shell layout, and demo backend for the `eyewall` configurator.
+//! Pure application state, theme, shell layout, and demo backend for the `kontrollerpad` configurator.
 
 pub mod app;
 pub mod demo;

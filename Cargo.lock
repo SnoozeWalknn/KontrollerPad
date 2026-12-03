@@ -1046,19 +1046,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eyewall"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui",
- "egui_kittest",
- "gamesir-hid",
- "gamesir-proto",
- "lyon_tessellation",
- "usvg",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1707,6 +1694,19 @@ dependencies = [
  "accesskit",
  "accesskit_consumer 0.25.0",
  "parking_lot",
+]
+
+[[package]]
+name = "kontrollerpad"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "gamesir-hid",
+ "gamesir-proto",
+ "lyon_tessellation",
+ "usvg",
 ]
 
 [[package]]

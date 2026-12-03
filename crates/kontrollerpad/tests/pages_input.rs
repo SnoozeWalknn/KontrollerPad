@@ -4,11 +4,11 @@ use egui::accesskit::{Action, ActionData, ActionRequest, Role};
 use egui::{Pos2, Rect, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use eyewall::model::{AppModel, Page, UiMsg};
-use eyewall::pad_art::{self, Part};
-use eyewall::pages;
-use eyewall::shell;
-use eyewall::theme;
+use kontrollerpad::model::{AppModel, Page, UiMsg};
+use kontrollerpad::pad_art::{self, Part};
+use kontrollerpad::pages;
+use kontrollerpad::shell;
+use kontrollerpad::theme;
 use gamesir_hid::{DeviceEvent, PadInfo};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::commands::Paddle;
@@ -204,7 +204,7 @@ fn dpad_click_picks_quadrant() {
 
 #[test]
 fn full_deflection_reaches_ring_and_is_not_dim() {
-    use eyewall::pages::sticks;
+    use kontrollerpad::pages::sticks;
     use gamesir_proto::profile::Deadzone;
     let dz = Deadzone {
         begin: 14,

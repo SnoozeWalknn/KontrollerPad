@@ -494,10 +494,10 @@ fn next_profile_edit(family: &str, current: &Image) -> (FieldId, Value) {
             let Value::Name(cur) = profile.get(field) else {
                 unreachable!()
             };
-            let next = if cur != "eyewall-test" {
-                "eyewall-test"
+            let next = if cur != "kontrollerpad-test" {
+                "kontrollerpad-test"
             } else {
-                "eyewall-alt"
+                "kontrollerpad-alt"
             };
             (field, Value::Name(next.to_owned()))
         }
@@ -1356,7 +1356,7 @@ mod tests {
         p4_img = Profile::apply(
             &p4_img,
             &[
-                (FieldId::Name, Value::Name("eyewall-test".into())),
+                (FieldId::Name, Value::Name("kontrollerpad-test".into())),
                 (
                     FieldId::KeyMap(Button::L4),
                     Value::KeyMap(vec![KeyCode::from_name("CRO").unwrap()]),

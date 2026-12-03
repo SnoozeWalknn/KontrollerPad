@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use egui::{Color32, Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use egui_kittest::Harness;
-use eyewall::model::{AppModel, Page, UiMsg};
-use eyewall::pad_art::{PadArt, PadVisual, Part, PartSet};
-use eyewall::shell;
-use eyewall::theme;
+use kontrollerpad::model::{AppModel, Page, UiMsg};
+use kontrollerpad::pad_art::{PadArt, PadVisual, Part, PartSet};
+use kontrollerpad::shell;
+use kontrollerpad::theme;
 use gamesir_hid::{DeviceEvent, PadInfo};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::consts::{PROFILE_LEN, REPORT_LEN, REPORT_STATE};
@@ -333,7 +333,7 @@ fn shell_click_on_pad_emits_select_button() {
 
     // Stage canvas rect is (0, 60)..(900, 736 - 66 = 670)
     let stage_canvas = Rect::from_min_max(Pos2::new(0.0, 60.0), Pos2::new(900.0, 670.0));
-    let a_rect = eyewall::pad_art::shared()
+    let a_rect = kontrollerpad::pad_art::shared()
         .part_screen_bounds(stage_canvas, Part::A)
         .expect("Part::A screen bounds");
     click_at(&mut harness, a_rect.center());

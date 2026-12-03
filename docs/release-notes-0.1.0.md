@@ -1,4 +1,4 @@
-# eyewall 0.1.0
+# KontrollerPad 0.1.0
 
 **Private build: contains GameSir artwork.** This release and the repository are
 private. Do not share the binary.
@@ -11,9 +11,9 @@ private. Do not share the binary.
 - Editing the four profiles, the Shift layer and the lights.
 - Saving only the changes you make, each checked by reading it back.
 - A backup of each profile before its first write in every connection, under
-  `$XDG_DATA_HOME/eyewall/backups/` (`~/.local/share/eyewall/backups/` by
+  `$XDG_DATA_HOME/kontrollerpad/backups/` (`~/.local/share/kontrollerpad/backups/` by
   default), restorable from Settings.
-- `eyewall --demo` to try the app without a controller.
+- `kontrollerpad --demo` to try the app without a controller.
 
 Not included: firmware updates. Use the official app for those.
 
@@ -28,11 +28,11 @@ From the release tarball, unpack it and run:
 From a source checkout:
 
 ```sh
-cargo build --release --locked -p eyewall
+cargo build --release --locked -p kontrollerpad
 packaging/install.sh
 ```
 
-`install.sh` installs `eyewall` to `~/.local/bin` and the launcher and icon to
+`install.sh` installs `kontrollerpad` to `~/.local/bin` and the launcher and icon to
 `~/.local/share`, then prints the udev commands to run with `sudo`, like these:
 
 ```sh

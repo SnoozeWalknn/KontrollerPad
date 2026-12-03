@@ -293,11 +293,11 @@ pub(crate) fn ghost_button(
 /// Page-local UI state (which stick or trigger is shown) kept in egui memory.
 pub(crate) fn local<T: Clone + Default + Send + Sync + 'static>(ui: &Ui, key: &str) -> T {
     ui.data(|d| {
-        d.get_temp::<T>(Id::new(("eyewall.pages", key)))
+        d.get_temp::<T>(Id::new(("kontrollerpad.pages", key)))
             .unwrap_or_default()
     })
 }
 
 pub(crate) fn set_local<T: Clone + Send + Sync + 'static>(ui: &Ui, key: &str, value: T) {
-    ui.data_mut(|d| d.insert_temp(Id::new(("eyewall.pages", key)), value));
+    ui.data_mut(|d| d.insert_temp(Id::new(("kontrollerpad.pages", key)), value));
 }

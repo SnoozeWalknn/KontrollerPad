@@ -1,6 +1,6 @@
 //! Pre-write backup storage for Cyclone 2 bank images.
 //!
-//! Backups live under `$XDG_DATA_HOME/eyewall/backups/<device>/<unix-ts>/bank-<id>.bin`
+//! Backups live under `$XDG_DATA_HOME/kontrollerpad/backups/<device>/<unix-ts>/bank-<id>.bin`
 //! (falling back to `$HOME/.local/share` when `XDG_DATA_HOME` is unset or empty).
 //! Files are written to a sibling temporary file, fsynced, and atomically renamed into place
 //! before any op-3 write is sent to the controller.
@@ -29,7 +29,7 @@ impl BackupDir {
     }
 
     /// Returns the default per-connection backup directory for `info`:
-    /// `$XDG_DATA_HOME/eyewall/backups/<uniq or pid hex>/<unix-ts>/`.
+    /// `$XDG_DATA_HOME/kontrollerpad/backups/<uniq or pid hex>/<unix-ts>/`.
     pub fn default_for(info: &PadInfo) -> BackupDir {
         let xdg = std::env::var_os("XDG_DATA_HOME");
         let home = std::env::var_os("HOME");
@@ -56,7 +56,7 @@ impl BackupDir {
         let device = sanitize_device_segment(&info.uniq, info.pid);
         BackupDir {
             dir: data_home
-                .join("eyewall")
+                .join("kontrollerpad")
                 .join("backups")
                 .join(device)
                 .join(unix_ts.to_string()),
@@ -171,18 +171,18 @@ mod tests {
         let p = info("AA:BB", 0x100B);
         let d1 =
             BackupDir::default_for_with(&p, Some(OsStr::new("/xdg")), Some(OsStr::new("/h")), 42);
-        assert_eq!(d1.path(), Path::new("/xdg/eyewall/backups/AA:BB/42"));
+        assert_eq!(d1.path(), Path::new("/xdg/kontrollerpad/backups/AA:BB/42"));
 
         let d2 = BackupDir::default_for_with(&p, Some(OsStr::new("")), Some(OsStr::new("/h")), 42);
         assert_eq!(
             d2.path(),
-            Path::new("/h/.local/share/eyewall/backups/AA:BB/42")
+            Path::new("/h/.local/share/kontrollerpad/backups/AA:BB/42")
         );
 
         let d3 = BackupDir::default_for_with(&p, None, Some(OsStr::new("/h")), 99);
         assert_eq!(
             d3.path(),
-            Path::new("/h/.local/share/eyewall/backups/AA:BB/99")
+            Path::new("/h/.local/share/kontrollerpad/backups/AA:BB/99")
         );
     }
 

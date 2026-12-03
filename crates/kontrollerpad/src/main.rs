@@ -1,11 +1,11 @@
-//! eyewall: native configurator for the GameSir Cyclone 2.
+//! kontrollerpad: native configurator for the GameSir Cyclone 2.
 use std::process::ExitCode;
 
 use eframe::egui;
-use eyewall::app::App;
-use eyewall::theme;
+use kontrollerpad::app::App;
+use kontrollerpad::theme;
 
-const USAGE: &str = "Usage: eyewall [--demo]";
+const USAGE: &str = "Usage: kontrollerpad [--demo]";
 const WINDOW_WIDTH: f32 = 1280.0;
 const WINDOW_HEIGHT: f32 = 800.0;
 const MIN_WINDOW_WIDTH: f32 = 960.0;
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
             }
             "--demo" => demo_mode = true,
             other => {
-                eprintln!("eyewall: unrecognized argument '{other}'\n{USAGE}");
+                eprintln!("kontrollerpad: unrecognized argument '{other}'\n{USAGE}");
                 return ExitCode::from(2);
             }
         }
@@ -29,33 +29,33 @@ fn main() -> ExitCode {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Cyclone 2")
+            .with_title("KontrollerPad")
             .with_inner_size([WINDOW_WIDTH, WINDOW_HEIGHT])
             .with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT]),
         ..Default::default()
     };
 
     let result = eframe::run_native(
-        "Cyclone 2",
+        "KontrollerPad",
         native_options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
             let app = if demo_mode { App::demo() } else { App::live() };
-            Ok(Box::new(EyewallApp(app)))
+            Ok(Box::new(KontrollerPadApp(app)))
         }),
     );
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("eyewall: {err}");
+            eprintln!("kontrollerpad: {err}");
             ExitCode::FAILURE
         }
     }
 }
 
-struct EyewallApp(App);
+struct KontrollerPadApp(App);
 
-impl eframe::App for EyewallApp {
+impl eframe::App for KontrollerPadApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.0.update(ctx);
     }

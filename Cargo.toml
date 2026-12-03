@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gamesir-proto", "crates/gamesir-hid", "crates/eyewall"]
+members = ["crates/gamesir-proto", "crates/gamesir-hid", "crates/kontrollerpad"]
 
 [workspace.package]
 edition = "2024"

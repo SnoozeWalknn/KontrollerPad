@@ -1,4 +1,4 @@
-# eyewall
+# KontrollerPad
 
 A native Linux configurator for the GameSir Cyclone 2 controller. It replaces
 the official GameSir Connect app.
@@ -13,7 +13,7 @@ only.
 - Edits the four profiles, the Shift layer and the lights.
 - Saves only the changes you make, then reads them back to check they stuck.
 - Backs up each profile before its first write in every connection, under
-  `$XDG_DATA_HOME/eyewall/backups/` (`~/.local/share/eyewall/backups/` by
+  `$XDG_DATA_HOME/kontrollerpad/backups/` (`~/.local/share/kontrollerpad/backups/` by
   default). Restore a backup from Settings.
 - Never changes the active profile unless you ask.
 - Does not update firmware. Use the official app for that.
@@ -25,21 +25,21 @@ official app rewrites settings you did not touch. See
 ## Connecting
 
 Plug in the 2.4 GHz dongle and put the pad in XInput mode. The pad answers as
-`3537:100B`. If eyewall only sees `3537:0575`, the dongle is alone or the pad is
+`3537:100B`. If kontrollerpad only sees `3537:0575`, the dongle is alone or the pad is
 asleep: press Home.
 
-To try the app without a controller, run `eyewall --demo`.
+To try the app without a controller, run `kontrollerpad --demo`.
 
 ## Install
 
 Build and install for your user:
 
 ```sh
-cargo build --release --locked -p eyewall
+cargo build --release --locked -p kontrollerpad
 packaging/install.sh
 ```
 
-This puts `eyewall` in `~/.local/bin` and the launcher and icon in
+This puts `kontrollerpad` in `~/.local/bin` and the launcher and icon in
 `~/.local/share`. It then prints the two `sudo` commands that install the udev
 rule so your user can open the controller; run them yourself.
 `packaging/uninstall.sh` removes what `install.sh` installed and keeps your

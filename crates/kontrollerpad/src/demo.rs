@@ -1,4 +1,4 @@
-//! Demo backend (`eyewall --demo`) driving the real `gamesir-hid` worker over a [`FakePad`]
+//! Demo backend (`kontrollerpad --demo`) driving the real `gamesir-hid` worker over a [`FakePad`]
 //! seeded with the committed Task 5 controller dumps.
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -27,16 +27,16 @@ const DEMO_GRIP_RGB: [u8; 3] = [0xFF, 0xD2, 0x1A];
 /// Realistic 2.4 GHz dongle metadata for `--demo` mode (PID `0x100B` per R4).
 pub fn demo_pad_info() -> PadInfo {
     PadInfo {
-        devnode: PathBuf::from("/dev/hidraw-eyewall-demo"),
+        devnode: PathBuf::from("/dev/hidraw-kontrollerpad-demo"),
         pid: 0x100B,
         name: "GameSir-Cyclone 2".to_owned(),
         uniq: "demo-c2".to_owned(),
     }
 }
 
-/// A fresh per-run backup directory for `--demo`: `<tmp>/eyewall-demo-backups-<pid>-<seq>/session`,
+/// A fresh per-run backup directory for `--demo`: `<tmp>/kontrollerpad-demo-backups-<pid>-<seq>/session`,
 /// so the Settings page lists it like a real `<device>/<unix-ts>` directory. Dropping it removes
-/// the whole `eyewall-demo-backups-*` directory.
+/// the whole `kontrollerpad-demo-backups-*` directory.
 #[derive(Debug)]
 pub struct DemoBackups {
     root: PathBuf,
@@ -48,7 +48,7 @@ impl DemoBackups {
         static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = DEMO_SEQ.fetch_add(1, Ordering::Relaxed);
         let root =
-            std::env::temp_dir().join(format!("eyewall-demo-backups-{}-{seq}", std::process::id()));
+            std::env::temp_dir().join(format!("kontrollerpad-demo-backups-{}-{seq}", std::process::id()));
         let dir = BackupDir::at(root.join("session"));
         DemoBackups { root, dir }
     }

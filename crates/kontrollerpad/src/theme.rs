@@ -1,4 +1,4 @@
-//! Design tokens, embedded OFL fonts, and egui theme installation for `eyewall`.
+//! Design tokens, embedded OFL fonts, and egui theme installation for `kontrollerpad`.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

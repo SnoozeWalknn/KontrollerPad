@@ -818,7 +818,7 @@ fn backup_dir_path_rules_and_filename_parsing() {
     );
     assert!(
         path.to_string_lossy()
-            .contains("eyewall/backups/01:23:45:67/"),
+            .contains("kontrollerpad/backups/01:23:45:67/"),
         "unexpected backup path: {}",
         path.display()
     );
@@ -831,7 +831,7 @@ fn backup_dir_path_rules_and_filename_parsing() {
             "bad uniq {bad_uniq:?} produced traversal: {}",
             dir.path().display()
         );
-        // Must have .../eyewall/backups/<single-dir>/<unix-ts>
+        // Must have .../kontrollerpad/backups/<single-dir>/<unix-ts>
         let parent_name = dir
             .path()
             .parent()
