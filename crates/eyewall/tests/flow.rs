@@ -1,5 +1,6 @@
 //! End-to-end save, failure and hot-plug flows: the real shell and worker over the demo pad.
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use eyewall::app::App;
 use eyewall::demo;
 use eyewall::model::{AppModel, UiMsg};
 use eyewall::theme;
-use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase, Watcher};
+use gamesir_hid::{Command, DeviceEvent, DeviceHandle, HidError, PadInfo, SavePhase, Watcher};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::consts::PROFILE_LEN;
 use gamesir_proto::fake_pad::FakePad;
@@ -233,7 +234,7 @@ fn hotplug_reconnects_without_switching_profile() {
         Box::new(move |info: &PadInfo, model: &mut AppModel| {
             *open_count.lock().unwrap() += 1;
             model.on_connect(info.clone());
-            Some(demo::spawn_shared(dir.clone()).0)
+            Ok(demo::spawn_shared(dir.clone()).0)
         }),
     );
     let mut h = harness(app);
@@ -258,8 +259,153 @@ fn hotplug_reconnects_without_switching_profile() {
     );
 }
 
+/// A watcher over a shared, editable list of present pads.
+fn shared_watcher(present: &Arc<Mutex<Vec<PadInfo>>>) -> Watcher {
+    let present = present.clone();
+    Watcher::with_discover(move || present.lock().unwrap().clone())
+}
+
 #[test]
-fn disconnected_during_save_clears_progress() {
+fn failed_open_is_shown_and_retried_while_the_pad_is_present() {
+    let info = demo::demo_pad_info();
+    let present = Arc::new(Mutex::new(vec![info.clone()]));
+    let backups = demo::DemoBackups::new();
+    let dir = backups.dir().clone();
+    let attempts = Arc::new(Mutex::new(0));
+    let count = attempts.clone();
+    let app = App::with_hotplug(
+        AppModel::default(),
+        shared_watcher(&present),
+        Box::new(move |info: &PadInfo, model: &mut AppModel| {
+            let mut n = count.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                // udev has not granted access yet.
+                return Err(HidError::PermissionDenied(info.devnode.clone()));
+            }
+            model.on_connect(info.clone());
+            Ok(demo::spawn_shared(dir.clone()).0)
+        }),
+    );
+    let mut h = harness(app);
+    h.get_by_label("Controller disconnected");
+    let shown = HidError::PermissionDenied(info.devnode.clone()).to_string();
+    assert!(
+        h.query_by_label(&shown).is_some(),
+        "the open error names the udev fix"
+    );
+
+    // Same devnode, same PadInfo: the watcher reports no change, yet the open is retried.
+    h.state_mut().app.poll_hotplug();
+    step_until(&mut h, "the retried open", loaded);
+    assert_eq!(*attempts.lock().unwrap(), 2);
+    assert!(
+        h.query_by_label(&shown).is_none(),
+        "the error clears once connected"
+    );
+}
+
+#[test]
+fn dead_worker_is_reopened_while_the_pad_is_present() {
+    let present = Arc::new(Mutex::new(vec![demo::demo_pad_info()]));
+    let backups = demo::DemoBackups::new();
+    let dir = backups.dir().clone();
+    let senders: Arc<Mutex<Vec<Sender<Command>>>> = Arc::default();
+    let tx_log = senders.clone();
+    let app = App::with_hotplug(
+        AppModel::default(),
+        shared_watcher(&present),
+        Box::new(move |info: &PadInfo, model: &mut AppModel| {
+            model.on_connect(info.clone());
+            let handle = demo::spawn_shared(dir.clone()).0;
+            tx_log.lock().unwrap().push(handle.tx.clone());
+            Ok(handle)
+        }),
+    );
+    let mut h = harness(app);
+    step_until(&mut h, "the first connect", loaded);
+
+    // The worker dies (as on a transport error or a replug within one poll); the node stays.
+    senders.lock().unwrap()[0].send(Command::Shutdown).unwrap();
+    senders.lock().unwrap().clear();
+    step_until(&mut h, "the worker to die", |h| {
+        !h.state().app.model().connected()
+    });
+
+    h.state_mut().app.poll_hotplug();
+    step_until(&mut h, "the reopen", |h| {
+        h.state().app.model().connected() && loaded(h)
+    });
+    assert_eq!(senders.lock().unwrap().len(), 1, "one new worker");
+}
+
+/// Saves one edit, queues `queued` from the worker, then unplugs the pad before a frame runs.
+fn unplug_after(queued: SavePhase) -> App {
+    let info = demo::demo_pad_info();
+    let present = Arc::new(Mutex::new(vec![info.clone()]));
+    let (event_tx, event_rx) = mpsc::channel();
+    let (cmd_tx, _cmd_rx) = mpsc::channel();
+    let handle = Mutex::new(Some(DeviceHandle {
+        tx: cmd_tx,
+        rx: event_rx,
+    }));
+    let mut app = App::with_hotplug(
+        AppModel::default(),
+        shared_watcher(&present),
+        Box::new(move |info: &PadInfo, model: &mut AppModel| {
+            model.on_connect(info.clone());
+            handle.lock().unwrap().take().ok_or(HidError::Gone)
+        }),
+    );
+    let bank = Bank::Profile(Slot::new(1).unwrap());
+    let model = app.model_mut();
+    model.on_device(DeviceEvent::Session(SessionEvent::ImageLoaded {
+        bank,
+        bytes: vec![0u8; PROFILE_LEN],
+    }));
+    model.on_ui(UiMsg::Edit(
+        FieldId::KeyTurbo(Button::A),
+        gamesir_proto::profile::Value::Turbo(10),
+    ));
+    assert_eq!(model.on_ui(UiMsg::Save).len(), 1);
+
+    // The worker's progress is still queued when the node disappears.
+    event_tx
+        .send(DeviceEvent::SaveProgress {
+            bank,
+            phase: queued,
+        })
+        .unwrap();
+    present.lock().unwrap().clear();
+    app.poll_hotplug();
+
+    assert!(!app.model().connected());
+    app
+}
+
+#[test]
+fn unplug_mid_save_reports_failure_and_keeps_staged() {
+    let app = unplug_after(SavePhase::Checking);
+    let model = app.model();
+    assert_eq!(model.save_label(), "Save failed");
+    assert_eq!(
+        model.save_error(),
+        Some("The controller disconnected during the save")
+    );
+    assert_eq!(model.staged().len(), 1, "staged edits are kept");
+    assert!(!model.is_saving());
+}
+
+#[test]
+fn unplug_drains_a_save_that_already_finished() {
+    let app = unplug_after(SavePhase::Saved);
+    let model = app.model();
+    assert_eq!(model.save_label(), "Saved to Profile 1");
+    assert!(model.staged().is_empty());
+}
+
+#[test]
+fn disconnect_during_save_reports_failure() {
     let mut model = AppModel::default();
     model.on_connect(PadInfo {
         devnode: PathBuf::from("/dev/hidraw-test"),
@@ -272,12 +418,24 @@ fn disconnected_during_save_clears_progress() {
         bank,
         bytes: vec![0u8; PROFILE_LEN],
     }));
-    model.on_device(DeviceEvent::SaveProgress {
-        bank,
-        phase: SavePhase::Writing(0.4),
-    });
-    model.on_device(DeviceEvent::Disconnected);
-    assert!(model.save_phase().is_none());
-    assert!(!model.is_saving());
-    assert_eq!(model.save_label(), "Save to Profile 1");
+    model.on_ui(UiMsg::Edit(
+        FieldId::KeyTurbo(Button::A),
+        gamesir_proto::profile::Value::Turbo(10),
+    ));
+    model.on_ui(UiMsg::Save);
+    // Disconnected before the worker reported any progress, then mid-write.
+    for progress in [None, Some(SavePhase::Writing(0.4))] {
+        let mut m = model.clone();
+        if let Some(phase) = progress {
+            m.on_device(DeviceEvent::SaveProgress { bank, phase });
+        }
+        m.on_device(DeviceEvent::Disconnected);
+        assert_eq!(m.save_label(), "Save failed");
+        assert_eq!(
+            m.save_error(),
+            Some("The controller disconnected during the save")
+        );
+        assert_eq!(m.staged().len(), 1);
+        assert!(!m.is_saving());
+    }
 }

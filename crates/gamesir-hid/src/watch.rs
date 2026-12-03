@@ -40,6 +40,11 @@ impl Watcher {
         }
     }
 
+    /// The controllers seen by the last [`Watcher::poll`], by devnode.
+    pub fn present(&self) -> impl Iterator<Item = &PadInfo> {
+        self.known.values()
+    }
+
     /// Rescans discovery and emits `Removed` then `Added` events for any changes.
     pub fn poll(&mut self) -> Vec<WatchEvent> {
         let found = (self.discover)();

@@ -129,6 +129,7 @@ pub struct AppModel {
     save_phase: Option<(Bank, SavePhase)>,
     save_batch: Option<SaveBatch>,
     last_saved_count: Option<usize>,
+    connect_error: Option<String>,
     save_error: Option<String>,
     session_error: Option<String>,
     key_state: Option<KeyState>,
@@ -153,6 +154,7 @@ impl Default for AppModel {
             save_phase: None,
             save_batch: None,
             last_saved_count: None,
+            connect_error: None,
             save_error: None,
             session_error: None,
             key_state: None,
@@ -191,19 +193,25 @@ impl AppModel {
                 return self.handle_save_progress(bank, phase);
             }
             DeviceEvent::Disconnected => {
+                // A save cut short never reads "Saved"; staged edits stay, and the worker re-reads
+                // every bank on the next connect.
+                let interrupted =
+                    self.is_saving() && !matches!(self.save_phase, Some((_, SavePhase::Failed(_))));
+                if interrupted {
+                    let bank = self
+                        .save_phase
+                        .as_ref()
+                        .map_or(self.active_bank, |(b, _)| *b);
+                    let err = DISCONNECTED_DURING_SAVE.to_owned();
+                    self.save_error = Some(err.clone());
+                    self.save_phase = Some((bank, SavePhase::Failed(err)));
+                }
                 self.device = None;
                 self.key_state = None;
                 self.holders.clear();
                 self.pending_saves.clear();
                 self.pending_restores.clear();
                 self.save_batch = None;
-                // The worker reports `Failed` before `Disconnected`; only progress is dropped.
-                if !matches!(
-                    self.save_phase,
-                    Some((_, SavePhase::Saved | SavePhase::Failed(_)))
-                ) {
-                    self.save_phase = None;
-                }
             }
         }
         Vec::new()
@@ -427,6 +435,16 @@ impl AppModel {
     /// How many staged changes the last completed Save wrote (all of its banks together).
     pub fn last_saved_count(&self) -> Option<usize> {
         self.last_saved_count
+    }
+
+    /// Why the last attempt to open a present controller failed (e.g. the udev permission
+    /// hint), until one opens.
+    pub fn connect_error(&self) -> Option<&str> {
+        self.connect_error.as_deref()
+    }
+
+    pub fn set_connect_error(&mut self, error: Option<String>) {
+        self.connect_error = error;
     }
 
     pub fn save_error(&self) -> Option<&str> {
@@ -999,6 +1017,8 @@ impl AppModel {
 fn slot_one() -> Slot {
     Slot::new(1).expect("slot 1 is valid")
 }
+
+pub const DISCONNECTED_DURING_SAVE: &str = "The controller disconnected during the save";
 
 /// The banks one Save wrote, reported to the user as a single save.
 #[derive(Clone, Copy, Debug)]

@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use gamesir_hid::{
-    BackupDir, Command, DeviceEvent, DeviceHandle, HidrawTransport, PadInfo, WatchEvent, Watcher,
+    BackupDir, Command, DeviceEvent, DeviceHandle, HidError, HidrawTransport, PadInfo, WatchEvent,
+    Watcher,
 };
 
 use crate::demo;
@@ -20,7 +21,7 @@ const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// Opens a worker for a controller the [`Watcher`] found, recording the connection in the model.
-pub type Opener = Box<dyn FnMut(&PadInfo, &mut AppModel) -> Option<DeviceHandle>>;
+pub type Opener = Box<dyn FnMut(&PadInfo, &mut AppModel) -> Result<DeviceHandle, HidError>>;
 
 struct Hotplug {
     watcher: Watcher,
@@ -119,29 +120,48 @@ impl App {
         }
     }
 
-    /// Rescans for controllers: a removed devnode disconnects its worker; a new controller
-    /// connects when none is attached.
+    /// Rescans for controllers. A removed devnode disconnects its worker (after its last events
+    /// are drained). While no worker runs, every present controller is tried on each poll, so a
+    /// failed open (udev not yet ready), a dead worker, a fast replug on the same devnode or a
+    /// second interface all recover without a change the watcher would report.
     pub fn poll_hotplug(&mut self) {
         let Some(hotplug) = &mut self.hotplug else {
             return;
         };
         hotplug.next_poll = Instant::now() + HOTPLUG_POLL_INTERVAL;
-        for event in hotplug.watcher.poll() {
-            match event {
-                WatchEvent::Removed(path) => {
-                    let ours = self.model.device().is_some_and(|d| d.devnode == path);
-                    if ours && let Some(handle) = self.handle.take() {
-                        let _ = handle.tx.send(Command::Shutdown);
-                        self.model.on_device(DeviceEvent::Disconnected);
-                    }
-                }
-                WatchEvent::Added(info) => {
-                    if self.handle.is_none() {
-                        self.handle = (hotplug.open)(&info, &mut self.model);
-                    }
+        let events = hotplug.watcher.poll();
+        for event in events {
+            if let WatchEvent::Removed(path) = event
+                && self.model.device().is_some_and(|d| d.devnode == path)
+            {
+                self.drain_device_events();
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.tx.send(Command::Shutdown);
+                    self.model.on_device(DeviceEvent::Disconnected);
                 }
             }
         }
+        // A worker that died this frame is noticed before trying to reopen.
+        self.drain_device_events();
+        if self.handle.is_some() {
+            return;
+        }
+        let Some(hotplug) = &mut self.hotplug else {
+            return;
+        };
+        let present: Vec<PadInfo> = hotplug.watcher.present().cloned().collect();
+        let mut error = None;
+        for info in &present {
+            match (hotplug.open)(info, &mut self.model) {
+                Ok(handle) => {
+                    self.handle = Some(handle);
+                    error = None;
+                    break;
+                }
+                Err(err) => error = Some(err.to_string()),
+            }
+        }
+        self.model.set_connect_error(error);
     }
 
     /// Stops the worker and removes the demo's temp backups.
@@ -198,12 +218,12 @@ impl App {
     }
 }
 
-fn open_live(info: &PadInfo, model: &mut AppModel) -> Option<DeviceHandle> {
-    let transport = HidrawTransport::open(&info.devnode).ok()?;
+fn open_live(info: &PadInfo, model: &mut AppModel) -> Result<DeviceHandle, HidError> {
+    let transport = HidrawTransport::open(&info.devnode)?;
     let backups = BackupDir::default_for(info);
     model.on_connect(info.clone());
     model.set_backup_dir(backups.clone());
-    Some(gamesir_hid::spawn(
+    Ok(gamesir_hid::spawn(
         info.clone(),
         Box::new(transport),
         backups,

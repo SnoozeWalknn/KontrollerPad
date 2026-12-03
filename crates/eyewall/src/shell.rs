@@ -134,6 +134,24 @@ fn show_header(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                         .font(theme::plex(15.0))
                         .color(theme::DIM),
                 );
+                if !model.connected()
+                    && let Some(err) = model.connect_error()
+                {
+                    ui.add_space(14.0);
+                    // Leave room for the right-aligned profile control.
+                    let max_w = (ui.available_width() - 360.0).max(80.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(max_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(err)
+                                    .font(theme::plex(14.0))
+                                    .color(theme::SIGNAL),
+                            )
+                            .truncate(),
+                        );
+                    });
+                }
 
                 // Battery indicator when live KeyState is available
                 if let Some(ks) = model.key_state() {
