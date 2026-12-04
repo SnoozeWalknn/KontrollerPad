@@ -103,6 +103,39 @@ fn body(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
     let mut solid_zone: Option<usize> = local(ui, "lights.solid_zone");
     solid_zone = solid_zone.map(|z| z.min(PHYSICAL_ZONES.len() - 1));
     let previous_frame = cell.frame;
+    ui.add_space(10.0);
+    if let Some(i) = segmented(
+        ui,
+        "lights.slot",
+        &["1", "2", "3", "4"],
+        Some(usize::from(active)),
+    ) {
+        msgs.push(UiMsg::EditLight(
+            LightField::ActiveSlot,
+            LightValue::Byte(i as u8),
+        ));
+        cell.frame = 0;
+    }
+    ui.add_space(8.0);
+    if let Some(i) = segmented(
+        ui,
+        "lights.mode",
+        &["Solid", "Animated"],
+        Some(usize::from(animated)),
+    ) {
+        let next = if i == 0 { 1 } else { count.max(2) };
+        msgs.push(UiMsg::EditLight(
+            LightField::Kind(active),
+            LightValue::Byte(next),
+        ));
+        if i == 0 && !playing {
+            set_local(ui, "lights.playing", Some(true));
+            msgs.push(UiMsg::PlayAnimation {
+                playing: true,
+                frame: 1,
+            });
+        }
+    }
     let current = if animated {
         rgb(
             model,
@@ -175,26 +208,6 @@ fn body(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
     ) {
         msgs.push(UiMsg::EditLight(bright, LightValue::Byte(value)));
     }
-    ui.add_space(18.0);
-    if let Some(i) = segmented(
-        ui,
-        "lights.mode",
-        &["Solid", "Animated"],
-        Some(usize::from(animated)),
-    ) {
-        let next = if i == 0 { 1 } else { count.max(2) };
-        msgs.push(UiMsg::EditLight(
-            LightField::Kind(active),
-            LightValue::Byte(next),
-        ));
-        if i == 0 && !playing {
-            set_local(ui, "lights.playing", Some(true));
-            msgs.push(UiMsg::PlayAnimation {
-                playing: true,
-                frame: 1,
-            });
-        }
-    }
     if animated {
         if switch(ui, "Play animation", playing) {
             set_local(ui, "lights.playing", Some(!playing));
@@ -213,19 +226,6 @@ fn body(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                 "Preview uses the saved animation. Save first to preview your edits.",
             );
         }
-    }
-    section_label(ui, "Animation");
-    if let Some(i) = segmented(
-        ui,
-        "lights.slot",
-        &["1", "2", "3", "4"],
-        Some(usize::from(active)),
-    ) {
-        msgs.push(UiMsg::EditLight(
-            LightField::ActiveSlot,
-            LightValue::Byte(i as u8),
-        ));
-        cell.frame = 0;
     }
     section_label(ui, "Presets");
     ui.horizontal_wrapped(|ui| {
@@ -668,9 +668,14 @@ fn hue_ring(ui: &mut Ui, current: [u8; 3]) -> Option<[u8; 3]> {
     let shown = next.unwrap_or(current);
     paint_ring(ui, c, shown_hue, shown);
     let hex = format!("#{:02X}{:02X}{:02X}", shown[0], shown[1], shown[2]);
-    let text = RichText::new(hex)
-        .font(theme::chakra(18.0))
-        .color(theme::NIGHT);
+    let luma =
+        0.2126 * f32::from(shown[0]) + 0.7152 * f32::from(shown[1]) + 0.0722 * f32::from(shown[2]);
+    let hex_ink = if luma >= 128.0 {
+        theme::NIGHT
+    } else {
+        theme::INK
+    };
+    let text = RichText::new(hex).font(theme::chakra(18.0)).color(hex_ink);
     // A child ui keeps the readout from moving this ui's cursor back up into the ring.
     let mut core = ui.new_child(
         egui::UiBuilder::new()

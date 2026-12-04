@@ -175,9 +175,27 @@ fn body(ui: &mut Ui, model: &AppModel, trigger: Trigger, msgs: &mut Vec<UiMsg>) 
     }
 }
 
-/// A horizontal bar of the live pull with the active range marked.
+/// A horizontal bar of the live pull with the active range marked and live % readout.
 fn travel(ui: &mut Ui, pull: Option<u8>, begin: u8, end: u8) {
-    ui.add_space(18.0);
+    ui.add_space(14.0);
+    if let Some(p) = pull {
+        let pct = (f32::from(p) / 255.0 * 100.0).round() as u8;
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Live pull")
+                    .font(theme::plex(13.0))
+                    .color(theme::DIM),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{pct}%"))
+                        .font(theme::chakra(14.0))
+                        .color(if pct > 0 { theme::BRASS } else { theme::DIM }),
+                );
+            });
+        });
+        ui.add_space(4.0);
+    }
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(7), theme::NIGHT);

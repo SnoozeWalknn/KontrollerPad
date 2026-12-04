@@ -50,7 +50,7 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
                 ui,
                 "Pull LT for the left grip and RT for the right grip. Release to stop.",
             );
-            ui.add_space(22.0);
+            ui.add_space(12.0);
             // One-second preview chosen for this app; nothing is staged.
             if ghost_button(ui, "Test vibration", model.connected(), None).clicked() {
                 msgs.push(UiMsg::Vibrate);

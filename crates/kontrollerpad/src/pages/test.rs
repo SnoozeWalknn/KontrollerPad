@@ -120,7 +120,7 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
             });
             para(
                 ui,
-                "Press buttons, rotate both sticks along the rim for circularity, and pull both triggers. Hardware calibration is on-pad (View + Menu + Home).",
+                "Live inputs, rim circularity, and triggers. On-pad calibration: View + Menu + Home.",
             );
 
             let ks = model.key_state().copied().unwrap_or_default();
@@ -209,7 +209,7 @@ fn stick_card(
         });
         ui.add_space(6.0);
 
-        let side = width.min(180.0);
+        let side = width.min(138.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(10), theme::CAP);
@@ -357,8 +357,8 @@ fn button_grid(ui: &mut Ui, ks: &KeyState, state: &CircularityState) {
     ];
 
     const COLS: usize = 5;
-    const GAP: f32 = 6.0;
-    const H: f32 = 36.0;
+    const GAP: f32 = 5.0;
+    const H: f32 = 30.0;
     let width = ui.available_width();
     let cell_w = (width - GAP * (COLS - 1) as f32) / COLS as f32;
     let rows = ITEMS.len().div_ceil(COLS);

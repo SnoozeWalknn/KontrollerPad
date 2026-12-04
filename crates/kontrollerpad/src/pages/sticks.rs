@@ -68,7 +68,11 @@ fn body(ui: &mut Ui, model: &AppModel, stick: Stick, msgs: &mut Vec<UiMsg>) {
         };
         live_point(x, y)
     });
-    plot(ui, stick, live, model.key_state_sequence(), &dz);
+    let raw = matches!(
+        model.effective_value(bank, FieldId::StickRaw(stick)),
+        Some(Value::Bool(true))
+    );
+    plot(ui, stick, live, model.key_state_sequence(), &dz, raw);
 
     let dz_edited = is_staged(model, FieldId::Deadzone(analog));
     let mut next = dz;
@@ -152,10 +156,10 @@ pub fn is_dim(p: Vec2, dz: &Deadzone) -> bool {
     p.length() < f32::from(dz.begin) / 100.0
 }
 
-/// The 230 px plot: travel ring, axes, inner deadzone, a 70-point trail (dim inside the inner
-/// deadzone) and the live dot.
-fn plot(ui: &mut Ui, stick: Stick, live: Option<Vec2>, sample: u64, dz: &Deadzone) {
-    ui.add_space(18.0);
+/// The 230 px plot: travel ring (plus outer square guide in Raw mode), axes, inner deadzone,
+/// a 70-point trail (dim inside the inner deadzone), live dot, and live XY readout.
+fn plot(ui: &mut Ui, stick: Stick, live: Option<Vec2>, sample: u64, dz: &Deadzone, raw: bool) {
+    ui.add_space(14.0);
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PLOT), Sense::hover());
     let rect = Rect::from_center_size(row.center(), Vec2::splat(PLOT));
     let c = rect.center();
@@ -164,6 +168,14 @@ fn plot(ui: &mut Ui, stick: Stick, live: Option<Vec2>, sample: u64, dz: &Deadzon
         Stick::Right => "sticks.trail.right",
     };
     let painter = ui.painter_at(rect);
+    if raw {
+        painter.rect_stroke(
+            Rect::from_center_size(c, Vec2::splat(RING * 2.0)),
+            egui::CornerRadius::same(16),
+            Stroke::new(1.0_f32, theme::SEAM),
+            egui::StrokeKind::Middle,
+        );
+    }
     painter.circle_stroke(c, RING, Stroke::new(1.0_f32, theme::SEAM));
     painter.line_segment(
         [c - Vec2::X * RING, c + Vec2::X * RING],
@@ -211,6 +223,20 @@ fn plot(ui: &mut Ui, stick: Stick, live: Option<Vec2>, sample: u64, dz: &Deadzon
     ui.ctx().data_mut(|data| data.insert_temp(id, trail));
     if let Some(p) = live {
         painter.circle_filled(c + p * RING, 6.0, theme::BRASS);
+        ui.add_space(4.0);
+        let readout = format!(
+            "X {:+.2}   Y {:+.2}   ·   {}",
+            p.x,
+            p.y,
+            if raw { "Raw" } else { "Radial" }
+        );
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(readout)
+                    .font(theme::plex(13.0))
+                    .color(theme::DIM),
+            );
+        });
     }
 }
 
@@ -575,6 +601,7 @@ mod tests {
                             Some(Vec2::new(0.4, -0.6)),
                             state.sample,
                             &dz,
+                            false,
                         );
                         state.count = ui.ctx().data_mut(|data| {
                             data.get_temp_mut_or_default::<Trail>(id).points.len()

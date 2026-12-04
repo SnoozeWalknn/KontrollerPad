@@ -145,17 +145,38 @@ fn idle(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
     }
 
     section_label(ui, "All buttons");
+    const ORDERED: [Button; 19] = [
+        Button::A,
+        Button::B,
+        Button::X,
+        Button::Y,
+        Button::Capture,
+        Button::L1,
+        Button::R1,
+        Button::L2,
+        Button::R2,
+        Button::Select,
+        Button::L3,
+        Button::R3,
+        Button::L4,
+        Button::R4,
+        Button::Start,
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+    ];
     const COLS: usize = 5;
     const GAP: f32 = 6.0;
     const H: f32 = 34.0;
     let width = ui.available_width();
     let cell_w = (width - GAP * (COLS - 1) as f32) / COLS as f32;
-    let rows = Button::ALL.len().div_ceil(COLS);
+    let rows = ORDERED.len().div_ceil(COLS);
     let (grid, _) = ui.allocate_exact_size(
         Vec2::new(width, rows as f32 * H + (rows - 1) as f32 * GAP),
         Sense::hover(),
     );
-    for (i, &button) in Button::ALL.iter().enumerate() {
+    for (i, &button) in ORDERED.iter().enumerate() {
         let (r, c) = (i / COLS, i % COLS);
         let cell = Rect::from_min_size(
             Pos2::new(
@@ -332,18 +353,20 @@ fn mapping_editor(ui: &mut Ui, button: Button, keys: &[KeyCode], msgs: &mut Vec<
     if keys.is_empty() {
         para(ui, "This button keeps its own function.");
     }
-    if keys.len() < MAX_MAP_KEYS {
-        ui.horizontal(|ui| {
-            let id = format!("map.{}.add", button.js_name());
-            if let Some(picked) = key_menu(ui, &id, "Add output".to_owned(), None) {
-                next.push(picked);
+    if keys.len() < MAX_MAP_KEYS || !keys.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            if keys.len() < MAX_MAP_KEYS {
+                let id = format!("map.{}.add", button.js_name());
+                if let Some(picked) = key_menu(ui, &id, "Add output".to_owned(), None) {
+                    next.push(picked);
+                    changed = true;
+                }
+            }
+            if !keys.is_empty() && ghost_button(ui, "Clear outputs", true, None).clicked() {
+                next.clear();
                 changed = true;
             }
         });
-    }
-    if !keys.is_empty() && ghost_button(ui, "Clear outputs", true, None).clicked() {
-        next.clear();
-        changed = true;
     }
     if let Some(i) = remove {
         next.remove(i);
