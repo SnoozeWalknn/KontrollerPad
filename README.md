@@ -1,64 +1,95 @@
-# KontrollerPad
+<p align="center">
+  <img src="packaging/icon.svg" alt="KontrollerPad logo" width="84" height="84" />
+</p>
 
-A native Linux configurator for the GameSir Cyclone 2 controller. It replaces
-the official GameSir Connect app.
+<h1 align="center">KontrollerPad</h1>
 
-**Private.** This repository and its releases are private and must stay that
-way: the app embeds GameSir's controller artwork, which is for personal use
-only.
+<p align="center">
+  A fast, native Linux configurator for the GameSir Cyclone 2 controller, written in Rust and egui.
+</p>
 
-## What it does
+<p align="center">
+  <img src="docs/preview.gif" alt="20-second preview of KontrollerPad showing live controller input, visual button mapping, stick curves, triggers, RGB lighting, circularity test, and profile settings" width="900" />
+</p>
 
-- Works with the Cyclone 2 only.
-- Edits the four profiles, the Shift layer and the lights.
-- Remaps buttons to gamepad, keyboard and mouse outputs, with turbo and editable paddle macros.
-- Tunes both sticks and triggers: deadzones, output ranges, response curves and hair-trigger modes.
-- Configures motion controls and global lighting, including animation frames, speed and playback preview.
-- Renames profiles, chooses the Shift button and stages targeted resets before saving.
-- Saves only the changes you make, then reads them back to check they stuck.
-- Backs up each profile before its first write in every connection, under
-  `$XDG_DATA_HOME/kontrollerpad/backups/` (`~/.local/share/kontrollerpad/backups/` by
-  default). Restore a backup from Settings.
-- Never changes the active profile unless you ask.
-- Keeps edits staged when a profile changes on the controller, and waits for fresh data after reconnecting.
-- Does not update firmware. Use the official app for that.
+---
 
-It behaves differently from the official app in a few places, mostly where the
-official app rewrites settings you did not touch. See
-[docs/deviations.md](docs/deviations.md).
+## What is KontrollerPad?
 
-## Connecting
+KontrollerPad is a native Linux desktop app for configuring the **GameSir Cyclone 2** controller directly over Linux `hidraw`, replacing the Electron-based official companion app with a lightweight Rust binary.
 
-Plug in the 2.4 GHz dongle and put the pad in XInput mode. The pad answers as
-`3537:100B`. If kontrollerpad only sees `3537:0575`, the dongle is alone or the pad is
-asleep: press Home.
+Instead of rewriting full controller profiles blindly, KontrollerPad stages every edit in memory, computes the exact byte diff against your controller's live flash image, writes only the bytes you changed, and reads them back from hardware to verify the save succeeded.
 
-The USB cable is also supported (`3537:101D` and `3537:1053`), but it is untested on this pad.
+> **Private repository:** This repository and its releases stay private because the app embeds GameSir's controller line artwork for personal use.
 
-To try the app without a controller, run `kontrollerpad --demo`.
+## Features
+
+- **Buttons & Visual Mapper:** Remap all 19 configurable inputs (including `L4` / `R4` back paddles) to controller buttons, mouse clicks/scroll, full keyboard, or numpad keys. Supports multi-button combos (up to 3 outputs), continuous toggle, adjustable turbo (up to 30 Hz), and a visual 30-step paddle macro editor with hold/delay timing, live recording, single/long-press triggers, and loop control.
+- **Sticks & Response Curves:** Configure inner/outer deadzones, anti-deadzones, circular vs. Raw square input bounds, stick-to-keyboard/mouse output, and custom 3-point Bezier response curves with live stick telemetry.
+- **Triggers & Vibration:** Tune `LT` / `RT` travel ranges, response curves, hair-trigger modes, and independent grip/trigger rumble motor levels with live pull preview.
+- **Global RGB Lighting:** Edit all four persistent LED slots across Solid and Animated modes with a live hue wheel, saved custom color swatches, per-zone frame editing, brightness/speed sliders, and hardware animation preview.
+- **Motion & Audio:** Configure gyro aiming/tilt activation keys, axes, curves, and 3.5 mm headset volume/mic settings.
+- **Controller Test:** Live 21-input press grid, real-time `LT`/`RT` analog bars, and dual-stick rim circularity error readout.
+- **Profiles, Presets & Safety:**
+  - Edit Profiles `1`–`4`, the `Shift` layer, and global `Lights` without ever forcing Profile 1 on connect.
+  - Copy settings between profile slots, save/load local presets, and import/export Cyclone 2 profile JSON.
+  - Automatic per-connection hardware backups stored in `~/.local/share/kontrollerpad/backups/` before any first write, restorable directly from Settings.
+  - Staged changes survive profile switches and disconnects; saves reject stale bases rather than clobbering changes made on the controller.
+
+See [docs/deviations.md](docs/deviations.md) for the exact compatibility differences from the official app.
+
+## Hardware Support
+
+- **2.4 GHz wireless dongle (`3537:100B`, XInput mode):** Hardware-verified end to end (reads, diff writes, read-back verification, live telemetry, RGB, vibration, macros). If only `3537:0575` appears, the controller is asleep or disconnected; press **Home** to wake it.
+- **Wired USB (`3537:101D`, `3537:1053`):** Supported in protocol/discovery, not yet hardware-verified on this unit.
+- **Firmware updates:** Intentionally omitted. KontrollerPad blocks all firmware-flashing opcodes in software.
+
+To explore the full UI without a controller attached:
+
+```sh
+kontrollerpad --demo
+```
 
 ## Install
 
-Build and install for your user:
+### From a release tarball
+
+Download `kontrollerpad-0.1.0-x86_64-linux.tar.gz` from [Releases](https://github.com/SnoozeWalknn/KontrollerPad/releases/tag/v0.1.0), unpack it, and run:
+
+```sh
+./install.sh
+```
+
+### From source
 
 ```sh
 cargo build --release --locked -p kontrollerpad
 packaging/install.sh
 ```
 
-This puts `kontrollerpad` in `~/.local/bin` and the launcher and icon in
-`~/.local/share`. It then prints the two `sudo` commands that install the udev
-rule so your user can open the controller; run them yourself.
-`packaging/uninstall.sh` removes what `install.sh` installed and keeps your
-backups.
+`install.sh` installs the binary to `~/.local/bin/kontrollerpad` plus the desktop launcher and SVG icon under `~/.local/share`. It then prints the two `sudo` commands to install `packaging/70-gamesir.rules` into `/etc/udev/rules.d/` so your user can open the `hidraw` device without root:
 
-On Arch you can build a package with `makepkg -si` instead; it installs the
-udev rule as well. The `PKGBUILD` builds the tagged release `v0.1.0` from the
-private repository, so it works once that release exists.
+```sh
+sudo install -Dm644 packaging/70-gamesir.rules /etc/udev/rules.d/70-gamesir.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
 
-## Diagnostics
+Unplug and replug the dongle once after installing the udev rule. `packaging/uninstall.sh` removes the binary, launcher, and icon while preserving your profiles and backups.
 
-`cargo run -p gamesir-hid --bin gamesir-probe` prints the connected pad, its
-firmware, the active profile and any other program holding the device. It only
-reads from the pad. (Its `--scratch-test` mode writes to Profile 4 and the
-lights; it is a developer check, not something you need.)
+On Arch Linux, `makepkg -si` builds and installs the package (including the udev rule) from the `PKGBUILD`.
+
+## Workspace Layout
+
+| Crate | Purpose |
+| --- | --- |
+| `crates/gamesir-proto` | Pure-Rust Cyclone 2 HID packet codec, 680-byte profile and 635-byte lighting maps, diff engine, and protocol state machine |
+| `crates/gamesir-hid` | Linux `hidraw` discovery, hot-plug watcher, holder detection, backup manager, and background device worker |
+| `crates/kontrollerpad` | Native `eframe`/`egui` desktop UI, interactive controller SVG view, visual mapper modal, presets, and `--demo` mode |
+
+### Diagnostics
+
+```sh
+cargo run -p gamesir-hid --bin gamesir-probe
+```
+
+Prints the connected controller, firmware versions, active profile, and any other process currently holding the `hidraw` device (read-only).
