@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod buttons;
+pub mod buttons_modal;
 pub mod lights;
 pub mod motion;
 pub mod settings;

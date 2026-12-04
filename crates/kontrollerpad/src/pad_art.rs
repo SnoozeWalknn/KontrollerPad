@@ -236,6 +236,8 @@ pub struct PadVisual {
     pub selected: Option<Part>,
     /// Normalized left-stick deflection in `[-1.0, 1.0]` per axis (+X right, +Y down).
     pub ls_offset: Vec2,
+    /// Normalized right-stick deflection in `[-1.0, 1.0]` per axis (+X right, +Y down).
+    pub rs_offset: Vec2,
     /// Active grip-light color driving the glowing grip arcs and shell tint.
     pub light: Color32,
     /// Whether the grip lights are illuminated.
@@ -291,6 +293,7 @@ impl Default for PadVisual {
             pressed: PartSet::EMPTY,
             selected: None,
             ls_offset: Vec2::ZERO,
+            rs_offset: Vec2::ZERO,
             light: Color32::TRANSPARENT,
             grips_on: false,
             draw_in: None,
@@ -303,12 +306,19 @@ impl PadVisual {
     pub fn from_model(model: &AppModel) -> Self {
         let mut pressed = PartSet::EMPTY;
         let mut ls_offset = Vec2::ZERO;
+        let mut rs_offset = Vec2::ZERO;
 
         if let Some(ks) = model.key_state() {
             for btn in ks.pressed.iter() {
                 if let Some(part) = Part::from_button(btn) {
                     pressed.insert(part);
                 }
+            }
+            if ks.lt >= 20 {
+                pressed.insert(Part::Lt);
+            }
+            if ks.rt >= 20 {
+                pressed.insert(Part::Rt);
             }
             if ks.home {
                 pressed.insert(Part::Home);
@@ -319,6 +329,10 @@ impl PadVisual {
             ls_offset = Vec2::new(
                 KeyState::normalize_axis(ks.left_stick.0) as f32,
                 KeyState::normalize_axis(ks.left_stick.1) as f32,
+            );
+            rs_offset = Vec2::new(
+                KeyState::normalize_axis(ks.right_stick.0) as f32,
+                KeyState::normalize_axis(ks.right_stick.1) as f32,
             );
         }
 
@@ -339,6 +353,7 @@ impl PadVisual {
             pressed,
             selected,
             ls_offset,
+            rs_offset,
             light,
             grips_on,
             draw_in: None,
@@ -596,6 +611,10 @@ impl PadArt {
             state.ls_offset.x.clamp(-1.0, 1.0) * STICK_TRAVEL_SVG,
             state.ls_offset.y.clamp(-1.0, 1.0) * STICK_TRAVEL_SVG,
         );
+        let rs_offset_svg = Vec2::new(
+            state.rs_offset.x.clamp(-1.0, 1.0) * STICK_TRAVEL_SVG,
+            state.rs_offset.y.clamp(-1.0, 1.0) * STICK_TRAVEL_SVG,
+        );
 
         let painter = ui.painter_at(available);
         let base_stroke_w = (BASE_STROKE_SVG * scale).max(0.85);
@@ -611,10 +630,10 @@ impl PadArt {
             let part = shape.part;
             let is_pressed = part.is_some_and(|p| state.pressed.contains(p));
             let is_selected = part.is_some() && state.selected == part;
-            let offset_svg = if part == Some(Part::LsCap) {
-                ls_offset_svg
-            } else {
-                Vec2::ZERO
+            let offset_svg = match part {
+                Some(Part::LsCap) => ls_offset_svg,
+                Some(Part::RsCap) => rs_offset_svg,
+                _ => Vec2::ZERO,
             };
 
             let (fill_color, stroke_color, stroke_w) = match shape.style {
@@ -734,7 +753,7 @@ impl PadArt {
         // Pointer hover cursor for interactive button parts.
         if let Some(hover_pos) = response.hover_pos() {
             let svg_pos = screen_to_svg(hover_pos, origin, scale);
-            if let Some(hovered) = self.hit_test_svg(svg_pos, ls_offset_svg)
+            if let Some(hovered) = self.hit_test_svg(svg_pos, ls_offset_svg, rs_offset_svg)
                 && hovered.to_button().is_some()
             {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -745,18 +764,23 @@ impl PadArt {
             && let Some(click_pos) = response.interact_pointer_pos()
         {
             let svg_pos = screen_to_svg(click_pos, origin, scale);
-            return self.hit_test_svg(svg_pos, ls_offset_svg);
+            return self.hit_test_svg(svg_pos, ls_offset_svg, rs_offset_svg);
         }
 
         None
     }
 
-    fn hit_test_svg(&self, svg_pos: Pos2, ls_offset_svg: Vec2) -> Option<Part> {
+    fn hit_test_svg(
+        &self,
+        svg_pos: Pos2,
+        ls_offset_svg: Vec2,
+        rs_offset_svg: Vec2,
+    ) -> Option<Part> {
         for &candidate in &Part::HIT_ORDER {
-            let test_pos = if candidate == Part::LsCap {
-                Pos2::new(svg_pos.x - ls_offset_svg.x, svg_pos.y - ls_offset_svg.y)
-            } else {
-                svg_pos
+            let test_pos = match candidate {
+                Part::LsCap => Pos2::new(svg_pos.x - ls_offset_svg.x, svg_pos.y - ls_offset_svg.y),
+                Part::RsCap => Pos2::new(svg_pos.x - rs_offset_svg.x, svg_pos.y - rs_offset_svg.y),
+                _ => svg_pos,
             };
 
             let Some(bounds) = self.part_bounds(candidate) else {

@@ -259,6 +259,7 @@ fn render_with_grips_pressed_selected_and_stick_offset() {
         pressed,
         selected: Some(Part::Ls),
         ls_offset: Vec2::new(0.75, -0.5),
+        rs_offset: Vec2::new(-0.6, 0.5),
         light: Color32::from_rgb(0xFF, 0xD2, 0x1A),
         grips_on: true,
         draw_in: None,

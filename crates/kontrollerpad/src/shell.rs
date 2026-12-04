@@ -52,6 +52,7 @@ pub fn show_with(
     show_footer(ctx, model, &mut msgs);
     show_inspector_panel(ctx, model, &mut msgs, draw_inspector);
     show_stage_panel(ctx, model, &mut msgs, draw_stage);
+    pages::buttons_modal::show_overlay(ctx, model, &mut msgs);
 
     msgs
 }

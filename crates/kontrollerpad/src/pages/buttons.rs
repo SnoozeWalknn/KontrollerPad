@@ -11,6 +11,7 @@ use gamesir_proto::profile::{
     Button, FieldId, KeyCode, MAX_MAP_KEYS, MAX_STEPS, Macro, MacroStep, Value,
 };
 
+use super::buttons_modal::{self, MapperTab};
 use super::{ghost_button, heading, is_staged, para, section_label, switch};
 use crate::model::{AppModel, UiMsg};
 use crate::pad_art;
@@ -332,42 +333,56 @@ fn turbo_speed(ui: &mut Ui, value: u8) -> Option<u8> {
     changed.then_some(speed)
 }
 
-/// The full key picker: every output the button sends, up to the official limit of three.
+/// The output list and visual Keyboard / Mouse / Numpad / Controller / Macro picker launcher.
 fn mapping_editor(ui: &mut Ui, button: Button, keys: &[KeyCode], msgs: &mut Vec<UiMsg>) {
     let field = FieldId::KeyMap(button);
     let mut next = keys.to_vec();
     let mut changed = false;
     let mut remove = None;
-    for (i, code) in keys.iter().enumerate() {
-        let id = format!("map.{}.{i}", button.js_name());
-        ui.horizontal(|ui| {
-            if let Some(picked) = key_picker(ui, &id, *code) {
-                next[i] = picked;
-                changed = true;
-            }
-            if ghost_button(ui, "Remove", true, None).clicked() {
-                remove = Some(i);
-            }
-        });
-    }
     if keys.is_empty() {
         para(ui, "This button keeps its own function.");
-    }
-    if keys.len() < MAX_MAP_KEYS || !keys.is_empty() {
+    } else {
         ui.horizontal_wrapped(|ui| {
-            if keys.len() < MAX_MAP_KEYS {
-                let id = format!("map.{}.add", button.js_name());
-                if let Some(picked) = key_menu(ui, &id, "Add output".to_owned(), None) {
-                    next.push(picked);
-                    changed = true;
+            for (i, &code) in keys.iter().enumerate() {
+                if ghost_button(
+                    ui,
+                    &format!("{} ×", key_label(code)),
+                    true,
+                    Some(theme::BRASS),
+                )
+                .clicked()
+                {
+                    remove = Some(i);
                 }
-            }
-            if !keys.is_empty() && ghost_button(ui, "Clear outputs", true, None).clicked() {
-                next.clear();
-                changed = true;
             }
         });
     }
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        if keys.len() < MAX_MAP_KEYS {
+            if ghost_button(ui, "Add output", true, Some(theme::BRASS)).clicked() {
+                buttons_modal::open(ui, MapperTab::Keyboard);
+            }
+        } else if ghost_button(ui, "Edit outputs", true, Some(theme::BRASS)).clicked() {
+            buttons_modal::open(ui, MapperTab::Keyboard);
+        }
+        if ghost_button(ui, "Mouse", true, None).clicked() {
+            buttons_modal::open(ui, MapperTab::Mouse);
+        }
+        if ghost_button(ui, "Keyboard", true, None).clicked() {
+            buttons_modal::open(ui, MapperTab::Keyboard);
+        }
+        if ghost_button(ui, "Numpad", true, None).clicked() {
+            buttons_modal::open(ui, MapperTab::Numpad);
+        }
+        if paddle_of(button).is_some() && ghost_button(ui, "Macro editor", true, None).clicked() {
+            buttons_modal::open(ui, MapperTab::Macro);
+        }
+        if !keys.is_empty() && ghost_button(ui, "Clear outputs", true, None).clicked() {
+            next.clear();
+            changed = true;
+        }
+    });
     if let Some(i) = remove {
         next.remove(i);
         changed = true;
@@ -882,7 +897,7 @@ fn map_for(button: Button, code: KeyCode) -> Vec<KeyCode> {
     }
 }
 
-fn paddle_of(button: Button) -> Option<Paddle> {
+pub(crate) fn paddle_of(button: Button) -> Option<Paddle> {
     match button {
         Button::L4 => Some(Paddle::L4),
         Button::R4 => Some(Paddle::R4),

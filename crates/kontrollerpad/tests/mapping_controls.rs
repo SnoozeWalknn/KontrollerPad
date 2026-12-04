@@ -238,3 +238,59 @@ fn quick_mapping_includes_special_targets_and_multi_output_caps_at_three() {
         Some(Value::Bool(true))
     );
 }
+
+#[test]
+fn visual_mapping_modal_opens_switches_tabs_picks_mouse_and_closes() {
+    use gamesir_proto::profile::KeyCode;
+    use kontrollerpad::shell;
+
+    let mut model = AppModel::default();
+    model.on_connect(PadInfo {
+        devnode: "/dev/hidraw-test".into(),
+        pid: 0x100B,
+        name: "Cyclone 2".into(),
+        uniq: "test".into(),
+    });
+    let bank = Bank::Profile(Slot::new(1).unwrap());
+    model.on_device(DeviceEvent::Session(SessionEvent::ImageLoaded {
+        bank,
+        bytes: vec![0; PROFILE_LEN],
+    }));
+    model.on_device(DeviceEvent::Session(SessionEvent::CurrentProfile(bank)));
+    model.on_ui(UiMsg::SelectPage(Page::Buttons));
+    model.on_ui(UiMsg::SelectButton(Button::R4));
+
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_state(
+            |ctx, s: &mut State| {
+                if !s.installed {
+                    theme::install(ctx);
+                    s.installed = true;
+                    return;
+                }
+                for msg in shell::show(ctx, &s.model) {
+                    s.model.on_ui(msg);
+                }
+            },
+            State {
+                installed: false,
+                model,
+            },
+        );
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Mouse").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Right Mouse Button")
+        .click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state()
+            .model
+            .effective_value(bank, FieldId::KeyMap(Button::R4)),
+        Some(Value::KeyMap(vec![KeyCode(202)]))
+    );
+    h.get_by_role_and_label(Role::Button, "Done").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Right Mouse Button").is_none());
+}
