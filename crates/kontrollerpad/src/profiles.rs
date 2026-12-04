@@ -926,7 +926,13 @@ pub fn list_presets(dir: &Path) -> Vec<SavedPreset> {
         } else if let Ok(edits) = parse_profile_json(&json) {
             let remaps = edits
                 .iter()
-                .filter(|(f, v)| matches!((f, v), (FieldId::KeyMap(_), Value::KeyMap(k)) if !k.is_empty()))
+                .filter(|(f, v)| match (f, v) {
+                    (FieldId::KeyMap(btn), Value::KeyMap(k)) if !k.is_empty() => {
+                        let own = KeyCode::from_name(btn.js_name());
+                        !(k.len() == 1 && Some(k[0]) == own)
+                    }
+                    _ => false,
+                })
                 .count();
             let summary = if remaps == 0 {
                 "Profile · Default bindings".to_owned()
