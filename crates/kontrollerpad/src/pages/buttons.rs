@@ -80,7 +80,9 @@ pub(crate) const TARGETS: [(&str, KeyCode); 20] = [
 pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
     let mut msgs = Vec::new();
     let Some(button) = model.selected_button() else {
-        idle(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| idle(ui, model, &mut msgs));
         return msgs;
     };
     egui::ScrollArea::vertical()
@@ -89,36 +91,156 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
     msgs
 }
 
-fn idle(ui: &mut Ui) {
+fn idle(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
     heading(ui, "Buttons");
     para(
         ui,
         "Press any button on your controller to change what it does. You can also click it in the picture.",
     );
-    ui.add_space(26.0);
+    ui.add_space(18.0);
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
         // The mockup's ping: a brass ring growing from 60% to 115% while it fades out.
         let t = (ui.input(|i| i.time) % 1.4 / 1.4) as f32;
         let alpha = (1.0 - t).clamp(0.0, 1.0);
         ui.painter().circle_stroke(
             rect.center(),
-            18.0 * (0.6 + 0.55 * t),
+            16.0 * (0.6 + 0.55 * t),
             Stroke::new(2.0_f32, theme::BRASS.gamma_multiply(alpha)),
         );
         ui.ctx().request_repaint();
-        ui.add_space(14.0);
+        ui.add_space(12.0);
         ui.label(
             RichText::new("Waiting for a press")
                 .font(theme::plex(15.0))
                 .color(theme::DIM),
         );
     });
+
+    let bank = model.active_bank();
+    let mut custom: Vec<(Button, String)> = Vec::new();
+    for button in Button::ALL {
+        if let Some(summary) = button_custom_summary(model, bank, button) {
+            custom.push((button, summary));
+        }
+    }
+    section_label(ui, "Active custom bindings");
+    if custom.is_empty() {
+        para(ui, "All buttons are at their default functions.");
+    } else {
+        for (button, summary) in &custom {
+            ui.horizontal(|ui| {
+                if ghost_button(ui, button_name(*button), true, Some(theme::SIGNAL)).clicked() {
+                    msgs.push(UiMsg::SelectButton(*button));
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(summary)
+                        .font(theme::plex(14.0))
+                        .color(theme::INK),
+                );
+            });
+            ui.add_space(4.0);
+        }
+    }
+
+    section_label(ui, "All buttons");
+    const COLS: usize = 5;
+    const GAP: f32 = 6.0;
+    const H: f32 = 34.0;
+    let width = ui.available_width();
+    let cell_w = (width - GAP * (COLS - 1) as f32) / COLS as f32;
+    let rows = Button::ALL.len().div_ceil(COLS);
+    let (grid, _) = ui.allocate_exact_size(
+        Vec2::new(width, rows as f32 * H + (rows - 1) as f32 * GAP),
+        Sense::hover(),
+    );
+    for (i, &button) in Button::ALL.iter().enumerate() {
+        let (r, c) = (i / COLS, i % COLS);
+        let cell = Rect::from_min_size(
+            Pos2::new(
+                grid.left() + c as f32 * (cell_w + GAP),
+                grid.top() + r as f32 * (H + GAP),
+            ),
+            Vec2::new(cell_w, H),
+        );
+        let label = button_name(button);
+        let resp = ui.interact(cell, ui.id().with(("btn_pick", i)), Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let has_custom = custom.iter().any(|(b, _)| *b == button);
+        let border = if has_custom {
+            theme::SIGNAL
+        } else if resp.hovered() {
+            theme::DIM
+        } else {
+            theme::SEAM
+        };
+        let p = ui.painter();
+        p.rect_filled(cell, CornerRadius::same(8), theme::CAP);
+        p.rect_stroke(
+            cell,
+            CornerRadius::same(8),
+            Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            label,
+            theme::chakra(13.5),
+            theme::INK,
+        );
+        if resp.clicked() {
+            msgs.push(UiMsg::SelectButton(button));
+        }
+    }
+}
+
+fn button_custom_summary(
+    model: &AppModel,
+    bank: gamesir_proto::bank::Bank,
+    button: Button,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(Value::KeyMap(keys)) = model.effective_value(bank, FieldId::KeyMap(button))
+        && !keys.is_empty()
+    {
+        let own = own_target(button);
+        if !(keys.len() == 1 && keys[0] == own) {
+            let names: Vec<String> = keys.iter().map(|&k| key_label(k)).collect();
+            parts.push(names.join(" + "));
+        }
+    }
+    if let Some(Value::Turbo(speed)) = model.effective_value(bank, FieldId::KeyTurbo(button))
+        && speed > 0
+    {
+        parts.push(format!("Turbo {speed}"));
+    }
+    if matches!(
+        model.effective_value(bank, FieldId::KeyToggle(button)),
+        Some(Value::Bool(true))
+    ) {
+        parts.push("Toggle".to_owned());
+    }
+    if let Some(paddle) = paddle_of(button)
+        && let Some(Value::Macro(mac)) = model.effective_value(bank, FieldId::Macro(paddle))
+        && !mac.steps.is_empty()
+    {
+        parts.push(format!("Macro ({} steps)", mac.steps.len()));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn selected(ui: &mut Ui, model: &AppModel, button: Button, msgs: &mut Vec<UiMsg>) {
     let bank = model.active_bank();
-    heading(ui, title(button));
+    ui.horizontal(|ui| {
+        heading(ui, title(button));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ghost_button(ui, "All buttons", true, None).clicked() {
+                msgs.push(UiMsg::ClearSelectedButton);
+            }
+        });
+    });
     para(ui, &description(button));
 
     section_label(ui, "Sends");

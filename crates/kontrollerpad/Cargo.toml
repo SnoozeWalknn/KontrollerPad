@@ -15,6 +15,7 @@ egui = { version = "0.31", default-features = false, features = ["accesskit"] }
 gamesir-proto = { path = "../gamesir-proto", features = ["fake-pad"] }
 gamesir-hid = { path = "../gamesir-hid" }
 lyon_tessellation = "1.0"
+serde_json = "1"
 usvg = { version = "0.50", default-features = false }
 
 [dev-dependencies]

@@ -1380,3 +1380,120 @@ fn refresh_during_save_survives_outside_the_edited_range() {
         Some(Value::KeyMap(vec![KeyCode(11)]))
     );
 }
+
+#[test]
+fn copy_profile_from_stages_source_fields_without_modifying_source() {
+    let mut model = AppModel::default();
+    model.on_connect(PadInfo {
+        devnode: "/dev/hidraw-test".into(),
+        pid: 0x100B,
+        name: "Cyclone 2".into(),
+        uniq: "test".into(),
+    });
+    let p1 = Bank::Profile(slot(1));
+    let p2 = Bank::Profile(slot(2));
+    let p1_img = gamesir_proto::image::Image::new(p1, blank_profile_bytes()).unwrap();
+    let p2_img = Profile::apply(
+        &gamesir_proto::image::Image::new(p2, blank_profile_bytes()).unwrap(),
+        &[
+            (FieldId::KeyMap(Button::L4), Value::KeyMap(vec![KeyCode(9)])),
+            (FieldId::Motor(Motor::LeftTrigger), Value::Motor(75)),
+            (FieldId::StickRaw(Stick::Left), Value::Bool(true)),
+        ],
+    );
+    load_bank(&mut model, p1, p1_img.bytes().to_vec());
+    load_bank(&mut model, p2, p2_img.bytes().to_vec());
+
+    model.on_ui(UiMsg::CopyProfileFrom(p2));
+    assert_eq!(
+        model.effective_value(p1, FieldId::KeyMap(Button::L4)),
+        Some(Value::KeyMap(vec![KeyCode(9)]))
+    );
+    assert_eq!(
+        model.effective_value(p1, FieldId::Motor(Motor::LeftTrigger)),
+        Some(Value::Motor(75))
+    );
+    assert_eq!(
+        model.effective_value(p1, FieldId::StickRaw(Stick::Left)),
+        Some(Value::Bool(true))
+    );
+    assert!(!model.has_staged(p2));
+}
+
+#[test]
+fn reset_triggers_and_vibration_scopes_are_independent() {
+    let mut model = AppModel::default();
+    let p1 = Bank::Profile(slot(1));
+    let img = Profile::apply(
+        &gamesir_proto::image::Image::new(p1, blank_profile_bytes()).unwrap(),
+        &[
+            (FieldId::Motor(Motor::Left), Value::Motor(25)),
+            (
+                FieldId::HairTrigger(Trigger::Right),
+                Value::HairTrigger(HairTrigger {
+                    enabled: true,
+                    mode: 1,
+                    begin: 2,
+                    end: 30,
+                }),
+            ),
+        ],
+    );
+    load_bank(&mut model, p1, img.bytes().to_vec());
+
+    model.on_ui(UiMsg::Reset(ResetScope::Triggers));
+    assert!(matches!(
+        model.effective_value(p1, FieldId::HairTrigger(Trigger::Right)),
+        Some(Value::HairTrigger(h)) if !h.enabled
+    ));
+    // Vibration motor untouched by ResetScope::Triggers
+    assert_eq!(
+        model.effective_value(p1, FieldId::Motor(Motor::Left)),
+        Some(Value::Motor(25))
+    );
+
+    model.on_ui(UiMsg::Reset(ResetScope::Vibration));
+    assert_eq!(
+        model.effective_value(p1, FieldId::Motor(Motor::Left)),
+        Some(Value::Motor(75))
+    );
+}
+
+#[test]
+fn apply_profile_and_light_edits_stage_cleanly_and_clear_selected_button() {
+    let mut model = AppModel::default();
+    let p1 = Bank::Profile(slot(1));
+    load_bank(&mut model, p1, blank_profile_bytes());
+    load_bank(&mut model, Bank::Light, blank_light_bytes());
+
+    model.on_ui(UiMsg::SelectButton(Button::L4));
+    assert_eq!(model.selected_button(), Some(Button::L4));
+    model.on_ui(UiMsg::ClearSelectedButton);
+    assert_eq!(model.selected_button(), None);
+
+    model.on_ui(UiMsg::ApplyProfileEdits(vec![
+        (FieldId::KeyMap(Button::L4), Value::KeyMap(vec![KeyCode(9)])),
+        (FieldId::Motor(Motor::RightTrigger), Value::Motor(75)),
+    ]));
+    assert_eq!(
+        model.effective_value(p1, FieldId::KeyMap(Button::L4)),
+        Some(Value::KeyMap(vec![KeyCode(9)]))
+    );
+    assert_eq!(
+        model.effective_value(p1, FieldId::Motor(Motor::RightTrigger)),
+        Some(Value::Motor(75))
+    );
+
+    model.on_ui(UiMsg::ApplyLightEdits(vec![
+        (LightField::ActiveSlot, LightValue::Byte(3)),
+        (LightField::StandbyTime, LightValue::Byte(10)),
+    ]));
+    assert_eq!(
+        model.effective_light(LightField::ActiveSlot),
+        Some(LightValue::Byte(3))
+    );
+    assert_eq!(
+        model.effective_light(LightField::StandbyTime),
+        Some(LightValue::Byte(10))
+    );
+}

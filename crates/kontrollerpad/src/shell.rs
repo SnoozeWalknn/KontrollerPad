@@ -506,7 +506,7 @@ fn show_stage_panel(
 }
 
 fn show_page_tabs(ui: &mut Ui, active_page: Page, msgs: &mut Vec<UiMsg>) {
-    let tab_labels: [(Page, &str); 8] = [
+    let tab_labels: [(Page, &str); 9] = [
         (Page::Buttons, page_label(Page::Buttons)),
         (Page::Sticks, page_label(Page::Sticks)),
         (Page::Triggers, page_label(Page::Triggers)),
@@ -514,6 +514,7 @@ fn show_page_tabs(ui: &mut Ui, active_page: Page, msgs: &mut Vec<UiMsg>) {
         (Page::Lights, page_label(Page::Lights)),
         (Page::Motion, page_label(Page::Motion)),
         (Page::Audio, page_label(Page::Audio)),
+        (Page::Test, page_label(Page::Test)),
         (Page::Settings, page_label(Page::Settings)),
     ];
 
@@ -1029,6 +1030,7 @@ fn default_inspector(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
         Page::Lights => pages::lights::show(ui, model),
         Page::Motion => pages::motion::show(ui, model),
         Page::Audio => pages::audio::show(ui, model),
+        Page::Test => pages::test::show(ui, model),
         Page::Settings => pages::settings::show(ui, model),
     });
 }
@@ -1043,6 +1045,7 @@ pub fn page_label(page: Page) -> &'static str {
         Page::Lights => "Lights",
         Page::Motion => "Motion",
         Page::Audio => "Audio",
+        Page::Test => "Test",
         Page::Settings => "Settings",
     }
 }

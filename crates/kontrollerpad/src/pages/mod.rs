@@ -7,6 +7,7 @@ pub mod lights;
 pub mod motion;
 pub mod settings;
 pub mod sticks;
+pub mod test;
 pub mod triggers;
 pub mod vibration;
 

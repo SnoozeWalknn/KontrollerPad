@@ -13,6 +13,10 @@ use super::{
     set_local, switch,
 };
 use crate::model::{AppModel, StagedField, UiMsg};
+use crate::profiles::{
+    SWATCH_COUNT, default_gamesir_vuex_path, default_swatches_path, load_gamesir_vuex,
+    load_swatches, save_swatches,
+};
 use crate::theme;
 
 /// Ring diameter, as in the mockup.
@@ -122,6 +126,9 @@ fn body(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
     let mut next_color = hue_ring(ui, current);
     if let Some(custom) = color_controls(ui, current) {
         next_color = Some(custom);
+    }
+    if let Some(swatch) = color_swatches(ui, current) {
+        next_color = Some(swatch);
     }
     if let Some(next) = next_color {
         if animated {
@@ -675,6 +682,93 @@ fn hue_ring(ui: &mut Ui, current: [u8; 3]) -> Option<[u8; 3]> {
     core.add(egui::Label::new(text).selectable(false));
     ui.add_space(8.0);
     next.filter(|n| *n != current)
+}
+
+/// Up to 7 saved custom color swatches (matches GameSir Connect `customizeColors`), persisted to
+/// `~/.local/share/kontrollerpad/swatches.json`.
+fn color_swatches(ui: &mut Ui, current: [u8; 3]) -> Option<[u8; 3]> {
+    let loaded_id = "lights.swatches.loaded";
+    let list_id = "lights.swatches.list";
+    let loaded: bool = local(ui, loaded_id);
+    let mut swatches: Vec<[u8; 3]> = if !loaded {
+        let mut s = default_swatches_path()
+            .map(|p| load_swatches(&p))
+            .unwrap_or_default();
+        if s.is_empty()
+            && let Some(vuex) = default_gamesir_vuex_path().filter(|p| p.is_file())
+            && let Ok(imp) = load_gamesir_vuex(&vuex)
+        {
+            s = imp.swatches;
+        }
+        set_local(ui, list_id, s.clone());
+        set_local(ui, loaded_id, true);
+        s
+    } else {
+        local(ui, list_id)
+    };
+
+    ui.add_space(10.0);
+    let mut picked = None;
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Swatches")
+                .font(theme::plex(13.0))
+                .color(theme::DIM),
+        );
+        let mut remove_idx = None;
+        for (i, &rgb) in swatches.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+            let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            let border = if rgb == current {
+                theme::BRASS
+            } else if resp.hovered() {
+                theme::INK
+            } else {
+                theme::SEAM
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.5_f32, border),
+                egui::StrokeKind::Inside,
+            );
+            resp.widget_info(|| {
+                WidgetInfo::labeled(
+                    WidgetType::Button,
+                    true,
+                    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
+                )
+            });
+            if resp.clicked() {
+                picked = Some(rgb);
+            }
+            if resp.secondary_clicked() {
+                remove_idx = Some(i);
+            }
+            resp.on_hover_text(format!(
+                "#{:02X}{:02X}{:02X} (right-click to remove)",
+                rgb[0], rgb[1], rgb[2]
+            ));
+        }
+        if let Some(idx) = remove_idx {
+            swatches.remove(idx);
+            changed = true;
+        }
+        let can_save = swatches.len() < SWATCH_COUNT && !swatches.contains(&current);
+        if ghost_button(ui, "+ Save color", can_save, None).clicked() {
+            swatches.push(current);
+            changed = true;
+        }
+    });
+    if changed {
+        if let Some(path) = default_swatches_path() {
+            let _ = save_swatches(&path, &swatches);
+        }
+        set_local(ui, list_id, swatches);
+    }
+    picked
 }
 
 fn paint_ring(ui: &Ui, c: Pos2, hue: f32, colour: [u8; 3]) {

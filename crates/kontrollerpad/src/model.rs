@@ -47,12 +47,13 @@ pub enum Page {
     Lights,
     Motion,
     Audio,
+    Test,
     Settings,
 }
 
 impl Page {
     /// All pages in sidebar navigation order.
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Buttons,
         Page::Sticks,
         Page::Triggers,
@@ -60,6 +61,7 @@ impl Page {
         Page::Lights,
         Page::Motion,
         Page::Audio,
+        Page::Test,
         Page::Settings,
     ];
 }
@@ -69,6 +71,8 @@ impl Page {
 pub enum ResetScope {
     Mapping,
     Sticks,
+    Triggers,
+    Vibration,
     Motion,
     All,
 }
@@ -92,10 +96,18 @@ pub enum StagedValue {
 pub enum UiMsg {
     SelectPage(Page),
     SelectButton(Button),
+    /// Returns the Buttons inspector to the overview / all-buttons picker.
+    ClearSelectedButton,
     /// Selects the stick the Sticks page edits.
     SelectStick(Stick),
     Edit(FieldId, Value),
     EditLight(LightField, LightValue),
+    /// Stages all differing fields from `source` onto the active profile bank.
+    CopyProfileFrom(Bank),
+    /// Stages a batch of profile field edits onto the active profile bank (e.g. preset/GameSir import).
+    ApplyProfileEdits(Vec<(FieldId, Value)>),
+    /// Stages a batch of light bank edits onto `Bank::Light` (e.g. light preset/GameSir import).
+    ApplyLightEdits(Vec<(LightField, LightValue)>),
     Reset(ResetScope),
     Revert,
     Save,
@@ -295,6 +307,10 @@ impl AppModel {
                 self.selected_button = Some(button);
                 Vec::new()
             }
+            UiMsg::ClearSelectedButton => {
+                self.selected_button = None;
+                Vec::new()
+            }
             UiMsg::SelectStick(stick) => {
                 self.selected_stick = stick;
                 Vec::new()
@@ -307,6 +323,21 @@ impl AppModel {
             UiMsg::EditLight(field, value) => {
                 self.clear_terminal_save_phase();
                 self.stage_light_edit(field, value);
+                Vec::new()
+            }
+            UiMsg::CopyProfileFrom(source) => {
+                self.clear_terminal_save_phase();
+                self.copy_profile_from(source);
+                Vec::new()
+            }
+            UiMsg::ApplyProfileEdits(edits) => {
+                self.clear_terminal_save_phase();
+                self.apply_profile_edits(edits);
+                Vec::new()
+            }
+            UiMsg::ApplyLightEdits(edits) => {
+                self.clear_terminal_save_phase();
+                self.apply_light_edits(edits);
                 Vec::new()
             }
             UiMsg::Reset(scope) => {
@@ -1224,7 +1255,7 @@ impl AppModel {
             }
         }
 
-        if matches!(scope, ResetScope::All) {
+        if matches!(scope, ResetScope::Triggers | ResetScope::All) {
             let trigger_dz = Deadzone {
                 begin: 5,
                 end: 95,
@@ -1249,6 +1280,9 @@ impl AppModel {
                     );
                 }
             }
+        }
+
+        if matches!(scope, ResetScope::Vibration | ResetScope::All) {
             for motor in Motor::ALL {
                 self.reset_field_if_diff(
                     bank,
@@ -1256,6 +1290,51 @@ impl AppModel {
                     Value::Motor(DEFAULT_MOTOR_INTENSITY),
                 );
             }
+        }
+    }
+
+    fn copy_profile_from(&mut self, source: Bank) {
+        let dest = self.active_bank;
+        if source == dest
+            || source == Bank::Light
+            || !self.images.contains_key(&source)
+            || !self.images.contains_key(&dest)
+        {
+            return;
+        }
+        let edits: Vec<(FieldId, Value)> = FieldId::all()
+            .into_iter()
+            .filter_map(|field| self.effective_value(source, field).map(|v| (field, v)))
+            .collect();
+        self.apply_profile_edits(edits);
+    }
+
+    fn apply_profile_edits(&mut self, edits: Vec<(FieldId, Value)>) {
+        let bank = self.active_bank;
+        if !self.images.contains_key(&bank) {
+            return;
+        }
+        // Apply Deadzone before Curve so curve encoding uses the imported deadzone.
+        let mut deadzones = Vec::new();
+        let mut rest = Vec::new();
+        for (field, value) in edits {
+            if matches!(field, FieldId::Deadzone(_)) {
+                deadzones.push((field, value));
+            } else {
+                rest.push((field, value));
+            }
+        }
+        for (field, value) in deadzones.into_iter().chain(rest) {
+            self.stage_profile_edit(bank, field, value);
+        }
+    }
+
+    fn apply_light_edits(&mut self, edits: Vec<(LightField, LightValue)>) {
+        if !self.images.contains_key(&Bank::Light) {
+            return;
+        }
+        for (field, value) in edits {
+            self.stage_light_edit(field, value);
         }
     }
 

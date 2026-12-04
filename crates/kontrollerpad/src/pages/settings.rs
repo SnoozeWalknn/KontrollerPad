@@ -5,10 +5,16 @@ use std::path::{Path, PathBuf};
 use egui::{Align2, Pos2, RichText, Sense, Ui, Vec2};
 use gamesir_hid::bank_from_backup_path;
 use gamesir_proto::bank::Bank;
+use gamesir_proto::light::{LightField, LightValue};
 use gamesir_proto::profile::{Extend, FieldId, Value};
 
 use super::{ghost_button, heading, local, para, section_label, segmented, set_local, switch};
 use crate::model::{AppModel, ResetScope, UiMsg, bank_label};
+use crate::profiles::{
+    self, PresetKind, SavedPreset, copy_gamesir_profiles_to_dir, default_gamesir_vuex_path,
+    default_profiles_dir, delete_preset, export_light_with, export_profile_with, list_presets,
+    load_gamesir_vuex, parse_light_json, parse_profile_json, save_preset_json,
+};
 use crate::theme;
 
 /// `reportRate` gears of the C2 `MainInfo` (renderer module 1700 `reportRateList`).
@@ -55,6 +61,7 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
                 );
             }
             profile(ui, model, &mut msgs);
+            profile_tools(ui, model, &mut msgs);
             firmware(ui, model);
             layout(ui, model, &mut msgs);
             resets(ui, model, &mut msgs);
@@ -85,6 +92,330 @@ fn profile(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
         }
         text.truncate(end);
         msgs.push(UiMsg::Edit(FieldId::Name, Value::Name(text)));
+    }
+}
+
+/// Copy between slots, local saved presets, JSON export/import, and GameSir Connect `vuex.json` import.
+fn profile_tools(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
+    let bank = model.active_bank();
+    let presets_dir = default_profiles_dir();
+    let status_id = "settings.profiles.status";
+    let mut status: String = local(ui, status_id);
+
+    section_label(ui, "Copy from slot");
+    ui.horizontal_wrapped(|ui| {
+        for source in [1_u8, 2, 3, 4, 5].into_iter().filter_map(Bank::from_id) {
+            if source == bank {
+                continue;
+            }
+            let enabled = model.connected() && model.profile(source).is_some();
+            if ghost_button(ui, &bank_label(source), enabled, None).clicked() {
+                msgs.push(UiMsg::CopyProfileFrom(source));
+                status = format!(
+                    "Staged {} into {}. Click Save to write.",
+                    bank_label(source),
+                    bank_label(bank)
+                );
+            }
+        }
+    });
+
+    section_label(ui, "Profile library & JSON");
+    let mut show_save_preset: bool = local(ui, "settings.presets.save_open");
+    let mut show_json: bool = local(ui, "settings.json.open");
+    ui.horizontal_wrapped(|ui| {
+        if ghost_button(
+            ui,
+            if show_save_preset {
+                "Cancel save"
+            } else {
+                "Save preset"
+            },
+            model.connected(),
+            None,
+        )
+        .clicked()
+        {
+            show_save_preset = !show_save_preset;
+            set_local(ui, "settings.presets.save_open", show_save_preset);
+        }
+        let can_export = model.connected() && model.profile(bank).is_some();
+        if ghost_button(ui, "Copy JSON", can_export, None).clicked() {
+            let json = export_profile_with(|f| {
+                model
+                    .effective_value(bank, f)
+                    .unwrap_or_else(|| Value::Name(String::new()))
+            });
+            if let Ok(text) = serde_json::to_string_pretty(&json) {
+                ui.ctx().copy_text(text);
+                status = format!("Copied {} JSON to clipboard.", bank_label(bank));
+            }
+        }
+        if ghost_button(
+            ui,
+            if show_json {
+                "Hide JSON import"
+            } else {
+                "Import JSON"
+            },
+            model.connected(),
+            None,
+        )
+        .clicked()
+        {
+            show_json = !show_json;
+            set_local(ui, "settings.json.open", show_json);
+        }
+    });
+    if show_save_preset {
+        ui.add_space(6.0);
+        let mut preset_name: String = local(ui, "settings.presets.name");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut preset_name)
+                    .id_salt("settings.presets.name.edit")
+                    .hint_text("Preset name")
+                    .desired_width(160.0),
+            );
+            let can_save_prof = model.connected() && model.profile(bank).is_some();
+            if ghost_button(ui, "Save profile", can_save_prof, None).clicked()
+                && let Some(dir) = &presets_dir
+            {
+                let name = if preset_name.trim().is_empty() {
+                    bank_label(bank)
+                } else {
+                    preset_name.trim().to_owned()
+                };
+                let json = export_profile_with(|f| {
+                    model
+                        .effective_value(bank, f)
+                        .unwrap_or_else(|| Value::Name(String::new()))
+                });
+                match save_preset_json(dir, &name, &json) {
+                    Ok(_) => {
+                        status = format!("Saved preset \"{name}\".");
+                        preset_name.clear();
+                        set_local(ui, "settings.presets.save_open", false);
+                        set_local(ui, "settings.presets.at", 0.0_f64);
+                    }
+                    Err(e) => status = e,
+                }
+            }
+            let can_save_light =
+                model.connected() && model.effective_light(LightField::ActiveSlot).is_some();
+            if ghost_button(ui, "Save lights", can_save_light, None).clicked()
+                && let Some(dir) = &presets_dir
+            {
+                let name = if preset_name.trim().is_empty() {
+                    "Lights preset".to_owned()
+                } else {
+                    preset_name.trim().to_owned()
+                };
+                let json =
+                    export_light_with(|f| model.effective_light(f).unwrap_or(LightValue::Byte(0)));
+                match save_preset_json(dir, &name, &json) {
+                    Ok(_) => {
+                        status = format!("Saved lighting preset \"{name}\".");
+                        preset_name.clear();
+                        set_local(ui, "settings.presets.save_open", false);
+                        set_local(ui, "settings.presets.at", 0.0_f64);
+                    }
+                    Err(e) => status = e,
+                }
+            }
+        });
+        set_local(ui, "settings.presets.name", preset_name);
+    }
+    if show_json {
+        ui.add_space(6.0);
+        let mut buf: String = local(ui, "settings.json.buf");
+        ui.add(
+            egui::TextEdit::multiline(&mut buf)
+                .id_salt("settings.json.edit")
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .hint_text("Paste exported KontrollerPad or GameSir profile/light JSON…"),
+        );
+        ui.add_space(4.0);
+        if ghost_button(
+            ui,
+            "Stage JSON",
+            model.connected() && !buf.trim().is_empty(),
+            None,
+        )
+        .clicked()
+        {
+            match serde_json::from_str::<serde_json::Value>(&buf) {
+                Ok(val) => {
+                    if let Ok(edits) = parse_light_json(&val) {
+                        msgs.push(UiMsg::ApplyLightEdits(edits));
+                        status = "Staged lighting JSON. Click Save to write.".to_owned();
+                    } else if let Ok(edits) = parse_profile_json(&val) {
+                        msgs.push(UiMsg::ApplyProfileEdits(edits));
+                        status = format!(
+                            "Staged profile JSON into {}. Click Save to write.",
+                            bank_label(bank)
+                        );
+                    } else {
+                        status =
+                            "JSON is not a valid Cyclone 2 profile or lighting object.".to_owned();
+                    }
+                }
+                Err(e) => status = format!("Invalid JSON: {e}"),
+            }
+        }
+        set_local(ui, "settings.json.buf", buf);
+    }
+
+    // List saved local presets (cached every RESCAN_SECS)
+    if let Some(dir) = &presets_dir {
+        let now = ui.input(|i| i.time);
+        let scanned: f64 = local(ui, "settings.presets.at");
+        let presets: Vec<SavedPreset> = if scanned == 0.0 || now - scanned >= RESCAN_SECS {
+            let found = list_presets(dir);
+            set_local(ui, "settings.presets.list", found.clone());
+            set_local(ui, "settings.presets.at", now.max(0.001));
+            found
+        } else {
+            local(ui, "settings.presets.list")
+        };
+        if !presets.is_empty() {
+            ui.add_space(8.0);
+            for preset in &presets {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&preset.name)
+                                .font(theme::chakra(14.0))
+                                .color(theme::INK),
+                        );
+                        ui.label(
+                            RichText::new(&preset.summary)
+                                .font(theme::plex(12.0))
+                                .color(theme::DIM),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_button(ui, "Delete", true, None).clicked() {
+                            match delete_preset(&preset.path) {
+                                Ok(()) => {
+                                    status = format!("Deleted \"{}\".", preset.name);
+                                    set_local(ui, "settings.presets.at", 0.0_f64);
+                                }
+                                Err(e) => status = e,
+                            }
+                        }
+                        if ghost_button(ui, "Load", model.connected(), None).clicked() {
+                            match std::fs::read_to_string(&preset.path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|s| {
+                                    serde_json::from_str::<serde_json::Value>(&s)
+                                        .map_err(|e| e.to_string())
+                                }) {
+                                Ok(val) => match preset.kind {
+                                    PresetKind::Light => match parse_light_json(&val) {
+                                        Ok(edits) => {
+                                            msgs.push(UiMsg::ApplyLightEdits(edits));
+                                            status = format!(
+                                                "Staged \"{}\". Click Save to write.",
+                                                preset.name
+                                            );
+                                        }
+                                        Err(e) => status = e,
+                                    },
+                                    PresetKind::Profile => match parse_profile_json(&val) {
+                                        Ok(edits) => {
+                                            msgs.push(UiMsg::ApplyProfileEdits(edits));
+                                            status = format!(
+                                                "Staged \"{}\" into {}. Click Save to write.",
+                                                preset.name,
+                                                bank_label(bank)
+                                            );
+                                        }
+                                        Err(e) => status = e,
+                                    },
+                                },
+                                Err(e) => status = format!("Could not read preset: {e}"),
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        }
+    }
+
+    // One-click GameSir Connect vuex.json import (when installed on this machine)
+    if let Some(vuex_path) = default_gamesir_vuex_path().filter(|p| p.is_file()) {
+        section_label(ui, "GameSir Connect import");
+        para(
+            ui,
+            "Detected GameSir Connect profiles on this machine. Stage any slot into the active profile or save all as presets.",
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(dir) = &presets_dir
+                && ghost_button(ui, "Copy all to library", true, None).clicked()
+            {
+                match copy_gamesir_profiles_to_dir(&vuex_path, dir) {
+                    Ok(n) => {
+                        status = format!("Copied {n} GameSir Connect profiles to library.");
+                        set_local(ui, "settings.presets.at", 0.0_f64);
+                    }
+                    Err(e) => status = e,
+                }
+            }
+            for (label, key) in [
+                ("Import P1", "profile1"),
+                ("Import P2", "profile2"),
+                ("Import P3", "profile3"),
+                ("Import P4", "profile4"),
+                ("Import Shift", "profileShift"),
+            ] {
+                if ghost_button(ui, label, model.connected(), None).clicked() {
+                    match load_gamesir_vuex(&vuex_path) {
+                        Ok(imp) => {
+                            if let Some(entry) = imp.profiles.into_iter().find(|e| e.key == key) {
+                                msgs.push(UiMsg::ApplyProfileEdits(entry.edits));
+                                status = format!(
+                                    "Staged {} into {}. Click Save to write.",
+                                    entry.label,
+                                    bank_label(bank)
+                                );
+                            } else {
+                                status = format!("GameSir {label} not found in vuex.json.");
+                            }
+                        }
+                        Err(e) => status = e,
+                    }
+                }
+            }
+            if ghost_button(ui, "Import Lights", model.connected(), None).clicked() {
+                match load_gamesir_vuex(&vuex_path) {
+                    Ok(imp) => {
+                        if let Some(edits) = imp.light {
+                            msgs.push(UiMsg::ApplyLightEdits(edits));
+                            status =
+                                "Staged GameSir Connect Lights. Click Save to write.".to_owned();
+                        } else {
+                            status = "No Lights entry found in vuex.json.".to_owned();
+                        }
+                    }
+                    Err(e) => status = e,
+                }
+            }
+        });
+        let _ = profiles::SWATCH_COUNT;
+    }
+
+    if !status.is_empty() {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(&status)
+                .font(theme::plex(13.0))
+                .color(theme::SIGNAL),
+        );
+        set_local(ui, status_id, status);
     }
 }
 
@@ -192,6 +523,8 @@ fn resets(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
         for (label, scope) in [
             ("Reset mapping", ResetScope::Mapping),
             ("Reset sticks", ResetScope::Sticks),
+            ("Reset triggers", ResetScope::Triggers),
+            ("Reset vibration", ResetScope::Vibration),
             ("Reset motion", ResetScope::Motion),
             ("Reset everything", ResetScope::All),
         ] {
