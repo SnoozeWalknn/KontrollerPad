@@ -1,5 +1,87 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <rect width="256" height="256" rx="48" fill="#17121c"/>
-  <circle cx="128" cy="128" r="80" fill="none" stroke="#d8bf7e" stroke-width="22"/>
-  <circle cx="146" cy="114" r="16" fill="#d8bf7e"/>
+  <defs>
+    <radialGradient id="tile-bg" cx="50%" cy="28%" r="76%">
+      <stop offset="0%" stop-color="#2B1F44"/>
+      <stop offset="56%" stop-color="#171124"/>
+      <stop offset="100%" stop-color="#0D0A15"/>
+    </radialGradient>
+    <linearGradient id="tile-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E8C670" stop-opacity="0.78"/>
+      <stop offset="50%" stop-color="#9E55FF" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#E8C670" stop-opacity="0.40"/>
+    </linearGradient>
+    <linearGradient id="pad-body" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#33284E"/>
+      <stop offset="52%" stop-color="#221A36"/>
+      <stop offset="100%" stop-color="#161124"/>
+    </linearGradient>
+    <linearGradient id="pad-stroke" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#F4EFFB" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#B0A2CC" stop-opacity="0.80"/>
+    </linearGradient>
+    <radialGradient id="brass-cap" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#F8E2A2"/>
+      <stop offset="65%" stop-color="#E5C068"/>
+      <stop offset="100%" stop-color="#B88E36"/>
+    </radialGradient>
+    <radialGradient id="grip-aura-l" cx="24%" cy="59%" r="30%">
+      <stop offset="0%" stop-color="#9B4DFF" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#9B4DFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="grip-aura-r" cx="76%" cy="59%" r="30%">
+      <stop offset="0%" stop-color="#9B4DFF" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#9B4DFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded obsidian badge -->
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#tile-bg)" stroke="url(#tile-rim)" stroke-width="3.6"/>
+
+  <!-- Subtle violet ambient glow behind grips -->
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#grip-aura-l)"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#grip-aura-r)"/>
+
+  <g transform="translate(0, -4)">
+    <!-- Shoulder bumpers -->
+    <path d="M 59 86 C 65 70, 82 65, 102 67 L 103 77 L 57 90 Z" fill="#E5C068" fill-opacity="0.90"/>
+    <path d="M 197 86 C 191 70, 174 65, 154 67 L 153 77 L 199 90 Z" fill="#E5C068" fill-opacity="0.90"/>
+
+    <!-- Controller silhouette -->
+    <path d="M 85 77 C 103 73, 153 73, 171 77 C 194 81, 207 93, 215 119 C 222 145, 226 171, 219 187 C 213 199, 197 202, 185 193 C 174 184, 166 167, 155 160 C 146 155, 110 155, 101 160 C 90 167, 82 184, 71 193 C 59 202, 43 199, 37 187 C 30 171, 34 145, 41 119 C 49 93, 62 81, 85 77 Z"
+          fill="url(#pad-body)" stroke="url(#pad-stroke)" stroke-width="3.4" stroke-linejoin="round"/>
+
+    <!-- Signature left grip LED arc -->
+    <path d="M 53 122 C 47 141, 50 158, 66 171" fill="none" stroke="#8C38FF" stroke-width="15" stroke-linecap="round" stroke-opacity="0.32"/>
+    <path d="M 53 122 C 47 141, 50 158, 66 171" fill="none" stroke="#A65EFF" stroke-width="8.5" stroke-linecap="round" stroke-opacity="0.76"/>
+    <path d="M 53 122 C 47 141, 50 158, 66 171" fill="none" stroke="#F0DFFF" stroke-width="3.4" stroke-linecap="round"/>
+
+    <!-- Signature right grip LED arc -->
+    <path d="M 203 122 C 209 141, 206 158, 190 171" fill="none" stroke="#8C38FF" stroke-width="15" stroke-linecap="round" stroke-opacity="0.32"/>
+    <path d="M 203 122 C 209 141, 206 158, 190 171" fill="none" stroke="#A65EFF" stroke-width="8.5" stroke-linecap="round" stroke-opacity="0.76"/>
+    <path d="M 203 122 C 209 141, 206 158, 190 171" fill="none" stroke="#F0DFFF" stroke-width="3.4" stroke-linecap="round"/>
+
+    <!-- Center home emblem -->
+    <circle cx="128" cy="96" r="8.6" fill="#151022" stroke="#AA66FF" stroke-width="2.8"/>
+    <circle cx="128" cy="96" r="3.4" fill="#E5C068"/>
+
+    <!-- Left thumbstick (warm brass hero accent) -->
+    <circle cx="82" cy="110" r="16.2" fill="#151022" stroke="#E5C068" stroke-width="3.6"/>
+    <circle cx="82" cy="110" r="8.8" fill="url(#brass-cap)"/>
+
+    <!-- D-pad -->
+    <g fill="#E2DCF0">
+      <rect x="100.5" y="130" width="8" height="24" rx="2.6"/>
+      <rect x="92.5" y="138" width="24" height="8" rx="2.6"/>
+    </g>
+
+    <!-- Right thumbstick -->
+    <circle cx="153" cy="142" r="13.8" fill="#151022" stroke="#D2CAE6" stroke-width="3.2"/>
+    <circle cx="153" cy="142" r="6.5" fill="#3D315C" stroke="#E5C068" stroke-width="2.2"/>
+
+    <!-- ABXY button cluster -->
+    <circle cx="175" cy="96" r="5.6" fill="#F2EDF9"/>
+    <circle cx="161.5" cy="109.5" r="5.6" fill="#F2EDF9"/>
+    <circle cx="188.5" cy="109.5" r="5.6" fill="#F2EDF9"/>
+    <circle cx="175" cy="123" r="6.0" fill="url(#brass-cap)"/>
+  </g>
 </svg>

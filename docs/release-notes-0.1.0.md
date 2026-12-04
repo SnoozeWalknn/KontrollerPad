@@ -11,12 +11,18 @@ private. Do not share the binary.
 - The USB cable is also supported (`3537:101D` and `3537:1053`), but it is
   untested on this pad.
 - Editing the four profiles, the Shift layer and the lights.
-- Button mapping to gamepad, keyboard and mouse outputs, adjustable turbo, and
-  editable paddle macro steps, timing and repeat options.
+- Button mapping to gamepad, keyboard, numpad, and mouse outputs via both quick
+  pickers and a visual mapping modal, with multi-button combos (up to 3),
+  toggle/continuous trigger, adjustable turbo, and editable L4/R4 paddle macro
+  steps, timing, and loop options.
 - Stick and trigger curves, deadzones, output limits, raw stick input,
-  stick-to-keys/mouse output and hair-trigger modes.
-- Profile names, the Shift button, targeted resets, motion settings and
-  global lighting with editable animation frames, speed and playback preview.
+  stick-to-keys/mouse output, hair-trigger modes, and live controller feedback
+  (including both analog sticks, triggers, and a dedicated Controller Test view
+  with stick circularity error readout).
+- Profile names, profile copy across slots, local preset library with official
+  Cyclone 2 JSON import/export, the Shift button, targeted resets, vibration
+  motor controls, motion settings, and global lighting with four LED slots,
+  saved custom swatches, editable animation frames, speed, and playback preview.
 - Saving only the changes you make, each checked by reading it back.
 - A backup of each profile before its first write in every connection, under
   `$XDG_DATA_HOME/kontrollerpad/backups/` (`~/.local/share/kontrollerpad/backups/` by

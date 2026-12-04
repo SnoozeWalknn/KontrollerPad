@@ -2,7 +2,7 @@
 Type=Application
 Name=KontrollerPad
 GenericName=Controller configurator
-Comment=Configure the GameSir Cyclone 2 controller
+Comment=Configure your Cyclone 2 controller
 Exec=kontrollerpad
 Icon=kontrollerpad
 Terminal=false
