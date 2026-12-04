@@ -102,6 +102,9 @@ pub enum UiMsg {
     SelectStick(Stick),
     Edit(FieldId, Value),
     EditLight(LightField, LightValue),
+    /// Switches the active lighting slot (`0..=3`). Writes immediately when no other light edits
+    /// are staged so LED slots respond like the profile switcher; otherwise stages `ActiveSlot`.
+    SelectLightSlot(u8),
     /// Stages all differing fields from `source` onto the active profile bank.
     CopyProfileFrom(Bank),
     /// Stages a batch of profile field edits onto the active profile bank (e.g. preset/GameSir import).
@@ -324,6 +327,11 @@ impl AppModel {
                 self.clear_terminal_save_phase();
                 self.stage_light_edit(field, value);
                 Vec::new()
+            }
+            UiMsg::SelectLightSlot(slot) => {
+                let slot = slot.min(3);
+                self.clear_terminal_save_phase();
+                self.select_light_slot(slot)
             }
             UiMsg::CopyProfileFrom(source) => {
                 self.clear_terminal_save_phase();
@@ -660,6 +668,11 @@ impl AppModel {
     pub fn trigger_vibration_test(&self) -> bool {
         self.trigger_vibration_test
     }
+
+    /// True when animated light preview is playing (single source of truth for Lights UI).
+    pub fn light_preview_playing(&self) -> bool {
+        !self.light_preview_paused
+    }
     pub fn is_demo(&self) -> bool {
         self.demo_mode
     }
@@ -851,6 +864,7 @@ impl AppModel {
                         .key_state
                         .as_ref()
                         .map_or(ButtonSet::EMPTY, |ks| ks.pressed);
+                    let prev_light_slot = self.key_state.as_ref().map(|ks| ks.config_index);
                     if self.page == Page::Buttons
                         && let Some(newly_pressed) = parsed
                             .pressed
@@ -858,6 +872,21 @@ impl AppModel {
                             .find(|&button| !prev_pressed.contains(button))
                     {
                         self.selected_button = Some(newly_pressed);
+                    }
+                    // If the user switched LED slots on the physical pad (M + LS left/right),
+                    // keep our cached Bank::Light ActiveSlot in sync unless user has staged it.
+                    if let Some(prev_slot) = prev_light_slot
+                        && parsed.config_index != prev_slot
+                        && parsed.config_index < 4
+                        && !self.is_bank_in_flight(Bank::Light)
+                        && self
+                            .find_staged(StagedField::Light(LightField::ActiveSlot))
+                            .is_none()
+                        && let Some(img) = self.images.get(&Bank::Light)
+                        && img.bytes().first().copied() != Some(parsed.config_index)
+                        && let Some(patched) = img.patched(0, &[parsed.config_index])
+                    {
+                        self.images.insert(Bank::Light, patched);
                     }
                     self.key_state = Some(parsed);
                     self.key_state_sequence = self.key_state_sequence.wrapping_add(1);
@@ -1047,6 +1076,56 @@ impl AppModel {
         } else {
             self.upsert_staged(key, StagedValue::Light(value));
         }
+    }
+
+    fn select_light_slot(&mut self, slot: u8) -> Vec<Command> {
+        let has_other_light_edits = self
+            .staged
+            .iter()
+            .any(|(sf, _)| matches!(sf, StagedField::Light(lf) if *lf != LightField::ActiveSlot));
+        self.stage_light_edit(LightField::ActiveSlot, LightValue::Byte(slot));
+        if has_other_light_edits
+            || !self.connected()
+            || self.is_bank_in_flight(Bank::Light)
+            || !self.images.contains_key(&Bank::Light)
+        {
+            return Vec::new();
+        }
+        // No other light edits pending: apply the 1-byte ActiveSlot switch immediately so the
+        // controller's physical LEDs change right away when clicking 1 | 2 | 3 | 4.
+        let Some(base) = self.images.get(&Bank::Light).cloned() else {
+            return Vec::new();
+        };
+        if base.bytes().first().copied() == Some(slot) {
+            return Vec::new();
+        }
+        let mut cmds = Vec::new();
+        if self.light_preview_paused {
+            self.light_preview_paused = false;
+            cmds.push(Command::SetLightStatus { on: true, frame: 1 });
+        }
+        let edits = vec![(LightField::ActiveSlot, LightValue::Byte(slot))];
+        let image = LightProfile::apply(&base, &edits);
+        self.pending_saves.insert(
+            Bank::Light,
+            PendingSave {
+                base: base.clone(),
+                image: image.clone(),
+                entries: vec![(
+                    StagedField::Light(LightField::ActiveSlot),
+                    StagedValue::Light(LightValue::Byte(slot)),
+                )],
+            },
+        );
+        self.save_error = None;
+        self.save_batch = Some(SaveBatch {
+            label_bank: Bank::Light,
+            label: bank_label(Bank::Light),
+            count: 1,
+            failed: false,
+        });
+        cmds.push(Command::Save { image, base });
+        cmds
     }
 
     fn build_save_commands(&mut self) -> Vec<Command> {

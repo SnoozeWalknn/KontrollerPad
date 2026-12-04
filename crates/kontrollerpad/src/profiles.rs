@@ -777,11 +777,11 @@ pub fn load_gamesir_vuex(path: &Path) -> Result<GameSirImport, String> {
 
     let mut profiles = Vec::new();
     for (label, key) in [
-        ("GameSir Profile 1", "profile1"),
-        ("GameSir Profile 2", "profile2"),
-        ("GameSir Profile 3", "profile3"),
-        ("GameSir Profile 4", "profile4"),
-        ("GameSir Shift", "profileShift"),
+        ("Profile 1", "profile1"),
+        ("Profile 2", "profile2"),
+        ("Profile 3", "profile3"),
+        ("Profile 4", "profile4"),
+        ("Shift", "profileShift"),
     ] {
         if let Some(pjson) = dev.get(key)
             && let Ok(edits) = parse_profile_json(pjson)
@@ -845,11 +845,11 @@ pub fn copy_gamesir_profiles_to_dir(
 
     let mut written = 0;
     for (name, key) in [
-        ("GameSir Profile 1", "profile1"),
-        ("GameSir Profile 2", "profile2"),
-        ("GameSir Profile 3", "profile3"),
-        ("GameSir Profile 4", "profile4"),
-        ("GameSir Shift", "profileShift"),
+        ("Profile 1", "profile1"),
+        ("Profile 2", "profile2"),
+        ("Profile 3", "profile3"),
+        ("Profile 4", "profile4"),
+        ("Shift", "profileShift"),
     ] {
         if let Some(pjson) = dev.get(key)
             && parse_profile_json(pjson).is_ok()
@@ -866,7 +866,7 @@ pub fn copy_gamesir_profiles_to_dir(
     if let Some(ljson) = dev.get("profileLight")
         && parse_light_json(ljson).is_ok()
     {
-        save_preset_json(profiles_dir, "GameSir Lights", ljson)?;
+        save_preset_json(profiles_dir, "Lights", ljson)?;
         written += 1;
     }
     Ok(written)
@@ -1376,7 +1376,7 @@ mod tests {
 
         let imported = load_gamesir_vuex(&vuex).expect("load vuex");
         assert_eq!(imported.profiles.len(), 1);
-        assert_eq!(imported.profiles[0].label, "GameSir Profile 1");
+        assert_eq!(imported.profiles[0].label, "Profile 1");
         assert!(
             imported.profiles[0]
                 .edits

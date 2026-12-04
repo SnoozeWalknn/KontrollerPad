@@ -311,3 +311,61 @@ fn switching_to_solid_resumes_paused_animation_preview() {
         "switching to Solid while paused must resume playback so firmware applies edits"
     );
 }
+
+#[test]
+fn clicking_light_slot_saves_immediately_when_clean_and_stages_when_dirty() {
+    let mut h = harness(1);
+    h.state_mut().commands.clear();
+    h.get_by_role_and_label(Role::Button, "2").click();
+    h.run_steps(2);
+    assert!(
+        h.state().commands.iter().any(|c| matches!(
+            c,
+            Command::Save { image, .. } if image.bank() == Bank::Light && image.bytes()[0] == 1
+        )),
+        "clean LED slot switch should immediately write byte 0 to the pad: {:?}",
+        h.state().commands
+    );
+
+    // Complete that save, then stage a color edit on slot 2 and switch to slot 3:
+    // with pending color edits, switching slots stages ActiveSlot instead of saving prematurely.
+    h.state_mut().model.on_device(DeviceEvent::SaveProgress {
+        bank: Bank::Light,
+        phase: gamesir_hid::SavePhase::Saved,
+    });
+    h.state_mut().commands.clear();
+    h.get_by_role_and_label(Role::Button, "White").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "3").click();
+    h.run_steps(2);
+    assert!(
+        !h.state()
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::Save { .. })),
+        "switching slots with unsaved color edits must not silently save them"
+    );
+    assert_eq!(
+        h.state().model.effective_light(LightField::ActiveSlot),
+        Some(LightValue::Byte(2))
+    );
+}
+
+#[test]
+fn switching_solid_to_animated_seeds_blank_frame_one_from_frame_zero() {
+    let mut h = harness(1);
+    h.get_by_role_and_label(Role::Button, "Animated").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().model.effective_light(LightField::Kind(0)),
+        Some(LightValue::Byte(2))
+    );
+    assert_eq!(
+        h.state().model.effective_light(LightField::Frame {
+            slot: 0,
+            frame: 1,
+            zone: Zone::LeftGrip,
+        }),
+        Some(LightValue::Rgb([200, 40, 10]))
+    );
+}

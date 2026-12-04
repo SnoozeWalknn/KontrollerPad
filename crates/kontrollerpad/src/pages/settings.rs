@@ -15,9 +15,8 @@ use gamesir_proto::profile::{Extend, FieldId, Value};
 use super::{ghost_button, heading, local, para, section_label, segmented, set_local, switch};
 use crate::model::{AppModel, ResetScope, UiMsg, bank_label};
 use crate::profiles::{
-    PresetKind, SavedPreset, copy_gamesir_profiles_to_dir, default_gamesir_vuex_path,
-    default_profiles_dir, delete_preset, export_light_with, export_profile_with, list_presets,
-    parse_light_json, parse_profile_json, save_preset_json,
+    PresetKind, SavedPreset, default_profiles_dir, delete_preset, export_light_with,
+    export_profile_with, list_presets, parse_light_json, parse_profile_json, save_preset_json,
 };
 use crate::theme;
 
@@ -436,7 +435,7 @@ fn presets(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                 .id_salt("settings.json.edit")
                 .desired_rows(4)
                 .desired_width(f32::INFINITY)
-                .hint_text("Paste exported KontrollerPad or GameSir profile/light JSON…"),
+                .hint_text("Paste exported profile or lighting JSON…"),
         );
         ui.add_space(6.0);
         if uniform_row(
@@ -488,69 +487,6 @@ fn presets(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                     preset_row(ui, preset, bank, model.connected(), &mut status, msgs);
                 });
                 ui.add_space(6.0);
-            }
-        }
-    }
-
-    // Single compact GameSir Connect sync row (no duplicate slot buttons).
-    if let Some(vuex_path) = default_gamesir_vuex_path().filter(|p| p.is_file())
-        && let Some(dir) = &presets_dir
-    {
-        ui.add_space(4.0);
-        let width = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::hover());
-        ui.painter()
-            .hline(row.x_range(), row.top(), Stroke::new(1.0_f32, theme::SEAM));
-        ui.painter().text(
-            Pos2::new(row.left(), row.center().y + 3.0),
-            Align2::LEFT_CENTER,
-            "GameSir Connect profiles",
-            theme::plex(14.0),
-            theme::DIM,
-        );
-        let btn_rect = Rect::from_min_max(
-            Pos2::new(row.right() - 122.0, row.top() + 8.0),
-            Pos2::new(row.right(), row.bottom()),
-        );
-        let resp = ui.interact(btn_rect, ui.id().with("gamesir.sync"), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Sync library"));
-        let p = ui.painter();
-        p.rect_filled(
-            btn_rect,
-            CornerRadius::same(7),
-            if resp.hovered() {
-                theme::CAP
-            } else {
-                Color32::TRANSPARENT
-            },
-        );
-        p.rect_stroke(
-            btn_rect,
-            CornerRadius::same(7),
-            Stroke::new(
-                1.0_f32,
-                if resp.hovered() {
-                    theme::DIM
-                } else {
-                    theme::SEAM
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
-        p.text(
-            btn_rect.center(),
-            Align2::CENTER_CENTER,
-            "Sync library",
-            theme::plex(13.5),
-            theme::INK,
-        );
-        if resp.clicked() {
-            match copy_gamesir_profiles_to_dir(&vuex_path, dir) {
-                Ok(n) => {
-                    status = format!("Synced {n} GameSir Connect profiles into library.");
-                    set_local(ui, "settings.presets.at", 0.0_f64);
-                }
-                Err(e) => status = e,
             }
         }
     }
