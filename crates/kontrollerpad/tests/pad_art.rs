@@ -2,15 +2,15 @@ use std::path::PathBuf;
 
 use egui::{Color32, Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use egui_kittest::Harness;
-use kontrollerpad::model::{AppModel, Page, UiMsg};
-use kontrollerpad::pad_art::{PadArt, PadVisual, Part, PartSet};
-use kontrollerpad::shell;
-use kontrollerpad::theme;
 use gamesir_hid::{DeviceEvent, PadInfo};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::consts::{PROFILE_LEN, REPORT_LEN, REPORT_STATE};
 use gamesir_proto::profile::Button;
 use gamesir_proto::session::SessionEvent;
+use kontrollerpad::model::{AppModel, Page, UiMsg};
+use kontrollerpad::pad_art::{PadArt, PadVisual, Part, PartSet};
+use kontrollerpad::shell;
+use kontrollerpad::theme;
 
 fn click_at<S>(harness: &mut Harness<'_, S>, pos: Pos2) {
     harness.input_mut().events.push(Event::PointerMoved(pos));

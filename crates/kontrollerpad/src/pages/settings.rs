@@ -1,4 +1,4 @@
-//! Settings page: firmware, layout options, report rate, backups and the holder warning.
+//! Settings page: profile name, layout options, report rate, resets, backups and the holder warning.
 
 use std::path::{Path, PathBuf};
 
@@ -8,13 +8,18 @@ use gamesir_proto::bank::Bank;
 use gamesir_proto::profile::{Extend, FieldId, Value};
 
 use super::{ghost_button, heading, local, para, section_label, segmented, set_local, switch};
-use crate::model::{AppModel, UiMsg, bank_label};
+use crate::model::{AppModel, ResetScope, UiMsg, bank_label};
 use crate::theme;
 
 /// `reportRate` gears of the C2 `MainInfo` (renderer module 1700 `reportRateList`).
 const RATES: [(&str, u8); 3] = [("250 Hz", 0), ("500 Hz", 1), ("1000 Hz", 2)];
 /// How often the backups list is re-read from disk, in seconds.
 const RESCAN_SECS: f64 = 2.0;
+/// The official profile-name limit (`ProfileNameLength`, 32 bytes).
+const NAME_LIMIT: usize = 32;
+/// The only `shiftValue` the official app writes besides off (renderer module 1726: the left
+/// stick and the D-pad swap), and the value its `swapLS2DPad` check compares against.
+const SHIFT_SWAP: u8 = 1;
 
 /// One backup session directory: its unix timestamp and the bank files in it.
 #[derive(Clone, Default)]
@@ -31,6 +36,14 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
         .show(ui, |ui| {
             heading(ui, "Settings");
             para(ui, "Layout options, firmware and backups.");
+            if let Some(err) = model.connect_error() {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(err)
+                        .font(theme::plex(15.0))
+                        .color(theme::SIGNAL),
+                );
+            }
             for (_, name) in model.holders() {
                 ui.add_space(12.0);
                 ui.label(
@@ -41,11 +54,38 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
                     .color(theme::SIGNAL),
                 );
             }
+            profile(ui, model, &mut msgs);
             firmware(ui, model);
             layout(ui, model, &mut msgs);
+            resets(ui, model, &mut msgs);
             backups(ui, model, &mut msgs);
         });
     msgs
+}
+
+/// The profile's own name (`ProfileName`, the first 32 bytes of the profile image).
+fn profile(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
+    let bank = model.active_bank();
+    let Some(Value::Name(current)) = model.effective_value(bank, FieldId::Name) else {
+        return;
+    };
+    section_label(ui, "Profile");
+    let mut text = current;
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id_salt(("profile.name", bank))
+            .char_limit(NAME_LIMIT)
+            .hint_text("Profile name")
+            .desired_width(f32::INFINITY),
+    );
+    if response.changed() {
+        let mut end = text.len().min(NAME_LIMIT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        msgs.push(UiMsg::Edit(FieldId::Name, Value::Name(text)));
+    }
 }
 
 fn firmware(ui: &mut Ui, model: &AppModel) {
@@ -90,6 +130,7 @@ fn layout(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
             msgs.push(UiMsg::Edit(field, Value::Bool(!on)));
         }
     }
+    shift(ui, model, msgs);
     section_label(ui, "Report rate");
     let field = FieldId::Extend(Extend::ReportRate);
     if let Some(Value::Byte(rate)) = model.effective_value(bank, field) {
@@ -99,6 +140,66 @@ fn layout(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
             msgs.push(UiMsg::Edit(field, Value::Byte(RATES[i].1)));
         }
     }
+}
+
+/// The Shift feature of the C2 `MainInfo`: `shiftEnable` is a flag, `shiftValue` the byte the
+/// official app pairs it with. The official app only ever writes the pair together, and treats
+/// the feature as on when the flag is set and the value is `1` (renderer module 1726,
+/// `swapLS2DPad = shiftEnable && 1 == shiftValue`).
+fn shift(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
+    let bank = model.active_bank();
+    let enable = match model.effective_value(bank, FieldId::Extend(Extend::ShiftEnable)) {
+        Some(Value::Bool(on)) => on,
+        _ => false,
+    };
+    let value = match model.effective_value(bank, FieldId::Extend(Extend::ShiftValue)) {
+        Some(Value::Byte(v)) => v,
+        _ => 0,
+    };
+    let on = enable && value == SHIFT_SWAP;
+    section_label(ui, "Shift layer");
+    para(
+        ui,
+        "To choose a Shift button, map a button to Shift on the Buttons page.",
+    );
+    if switch(ui, "Swap left stick and D-pad", on) {
+        stage_shift(msgs, !on);
+    }
+}
+
+/// Stages the official pair: the flag and the byte that goes with it.
+fn stage_shift(msgs: &mut Vec<UiMsg>, on: bool) {
+    msgs.push(UiMsg::Edit(
+        FieldId::Extend(Extend::ShiftEnable),
+        Value::Bool(on),
+    ));
+    msgs.push(UiMsg::Edit(
+        FieldId::Extend(Extend::ShiftValue),
+        Value::Byte(if on { SHIFT_SWAP } else { 0 }),
+    ));
+}
+
+/// The reset buttons. A reset only stages the official defaults; nothing reaches the
+/// controller until the changes are saved.
+fn resets(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
+    section_label(ui, "Reset");
+    para(
+        ui,
+        "Stages the official defaults for the active profile. Save to write them.",
+    );
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        for (label, scope) in [
+            ("Reset mapping", ResetScope::Mapping),
+            ("Reset sticks", ResetScope::Sticks),
+            ("Reset motion", ResetScope::Motion),
+            ("Reset everything", ResetScope::All),
+        ] {
+            if ghost_button(ui, label, model.connected(), None).clicked() {
+                msgs.push(UiMsg::Reset(scope));
+            }
+        }
+    });
 }
 
 fn backups(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
@@ -206,4 +307,17 @@ fn utc_label(secs: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{d} {} {y}, {hh:02}:{mm:02} UTC", MONTHS[(m - 1) as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc_label;
+
+    #[test]
+    fn utc_label_formats_hours_and_minutes() {
+        // 2026-12-03 14:05:30 UTC
+        assert_eq!(utc_label(1_796_306_730), "3 December 2026, 14:05 UTC");
+        // 2026-12-03 19:27:12 UTC
+        assert_eq!(utc_label(1_796_326_032), "3 December 2026, 19:27 UTC");
+    }
 }

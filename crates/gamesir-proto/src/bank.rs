@@ -45,6 +45,15 @@ impl Bank {
             _ => PROFILE_LEN,
         }
     }
+
+    /// The bank's name in user-facing text ("Profile 1", "Shift", "Light").
+    pub fn label(self) -> String {
+        match self {
+            Bank::Profile(slot) => format!("Profile {}", slot.get()),
+            Bank::Shift => "Shift".to_owned(),
+            Bank::Light => "Light".to_owned(),
+        }
+    }
 }
 
 /// What `switch_profile` may activate. The Light bank is not a profile, so it has no variant.

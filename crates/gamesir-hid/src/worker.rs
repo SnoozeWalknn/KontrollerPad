@@ -1,8 +1,10 @@
 //! Background device worker bridging [`Session`] and [`Transport`] with backup-first saves.
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gamesir_proto::bank::{Bank, SwitchTarget};
@@ -23,10 +25,43 @@ const READ_TIMEOUT: Duration = Duration::from_millis(10);
 /// `Session::connect` queues 6 bank reads + firmware + current profile.
 const INITIAL_CONNECT_JOBS: usize = 8;
 
+/// How often the worker rescans for other processes holding the device open.
+const HOLDERS_RESCAN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The save was rejected because the pad no longer holds the image the save was based on.
+pub const SAVE_REJECTED_STALE: &str = "The controller changed; review and save again";
+
 /// Channel endpoints to a running device worker thread.
 pub struct DeviceHandle {
     pub tx: Sender<Command>,
     pub rx: Receiver<DeviceEvent>,
+    /// The worker thread, joined when the handle is shut down or dropped.
+    join: Option<JoinHandle<()>>,
+}
+
+impl DeviceHandle {
+    /// A handle with no worker thread behind it, for tests that drive the channels directly.
+    pub fn detached(tx: Sender<Command>, rx: Receiver<DeviceEvent>) -> DeviceHandle {
+        DeviceHandle { tx, rx, join: None }
+    }
+
+    /// Stops the worker and waits for its thread to finish.
+    ///
+    /// Idempotent: a second call does nothing. Safe to call after the worker already stopped.
+    pub fn shutdown_and_join(&mut self) {
+        let Some(handle) = self.join.take() else {
+            return;
+        };
+        // The worker exits on `Shutdown`; a closed channel means it already stopped.
+        let _ = self.tx.send(Command::Shutdown);
+        let _ = handle.join();
+    }
+}
+
+impl Drop for DeviceHandle {
+    fn drop(&mut self) {
+        self.shutdown_and_join();
+    }
 }
 
 /// Commands accepted by the device worker.
@@ -96,14 +131,18 @@ pub fn spawn(info: PadInfo, transport: Box<dyn Transport>, backups: BackupDir) -
         reread_pending: None,
         pending_ops: VecDeque::new(),
         active_save: None,
+        holders: Vec::new(),
+        next_holders_scan: Instant::now(),
+        vibration_used: false,
     };
-    thread::Builder::new()
+    let join = thread::Builder::new()
         .name("gamesir-worker".into())
         .spawn(move || worker.run())
         .expect("spawn gamesir-worker thread");
     DeviceHandle {
         tx: cmd_tx,
         rx: event_rx,
+        join: Some(join),
     }
 }
 
@@ -121,12 +160,15 @@ enum SaveStage {
         offset: u16,
         expected: Vec<u8>,
         target: Image,
+        /// The base→target changed range, merged into the freshest image after the save.
+        changed: Range<usize>,
         total_chunks: usize,
         sent_chunks: usize,
         last_frame: Option<(u16, u8)>,
     },
     Checking {
         target: Image,
+        changed: Range<usize>,
     },
 }
 
@@ -148,6 +190,11 @@ struct Worker {
     reread_pending: Option<Bank>,
     pending_ops: VecDeque<PendingOp>,
     active_save: Option<ActiveSave>,
+    /// The last reported holders, so only a change is re-announced.
+    holders: Vec<(u32, String)>,
+    /// When the next holder rescan is due.
+    next_holders_scan: Instant,
+    vibration_used: bool,
 }
 
 impl Worker {
@@ -157,13 +204,18 @@ impl Worker {
         } else {
             Vec::new()
         };
+        self.holders = holders.clone();
         if !self.emit(DeviceEvent::Holders(holders)) {
             return;
         }
+        self.next_holders_scan = Instant::now() + HOLDERS_RESCAN_INTERVAL;
         self.session.connect(Instant::now());
 
         loop {
             if !self.drain_commands() {
+                return;
+            }
+            if !self.rescan_holders() {
                 return;
             }
             let started = self.maybe_start_pending();
@@ -212,6 +264,28 @@ impl Worker {
         self.event_tx.send(ev).is_ok()
     }
 
+    /// Rescans for other processes holding the device open, once a second.
+    ///
+    /// A daemon that starts after the worker does would otherwise go unreported. The scan runs
+    /// on the worker thread, never on the UI thread. Returns `false` when the event channel
+    /// is gone and the worker must stop.
+    fn rescan_holders(&mut self) -> bool {
+        if Instant::now() < self.next_holders_scan {
+            return true;
+        }
+        self.next_holders_scan = Instant::now() + HOLDERS_RESCAN_INTERVAL;
+        let holders = if self.info.devnode.exists() {
+            other_holders(&self.info.devnode)
+        } else {
+            Vec::new()
+        };
+        if holders == self.holders {
+            return true;
+        }
+        self.holders = holders.clone();
+        self.emit(DeviceEvent::Holders(holders))
+    }
+
     fn drain_commands(&mut self) -> bool {
         loop {
             match self.cmd_rx.try_recv() {
@@ -246,6 +320,7 @@ impl Worker {
                 right,
                 duration,
             } => {
+                self.vibration_used |= left != 0 || right != 0;
                 self.session.request(
                     Request::Vibrate {
                         left,
@@ -315,17 +390,29 @@ impl Worker {
             });
             return;
         }
-        let Some(req) = base.write_plan(&image) else {
-            self.images.insert(bank, image);
+        // The submitted base must still be what the worker holds for the bank. A stale base
+        // (a previous connection, or a change made on the pad meanwhile) would write the old
+        // bytes over the new ones, so nothing is written at all.
+        if let Some(current) = self.images.get(&bank)
+            && current != &base
+        {
+            let _ = self.emit(DeviceEvent::SaveProgress {
+                bank,
+                phase: SavePhase::Failed(SAVE_REJECTED_STALE.to_owned()),
+            });
+            return;
+        }
+        let Some((offset, data)) = base.write_plan(&image) else {
+            // Nothing changed: the pad already holds the target. The cached image is left
+            // alone, so a refresh that arrived meanwhile is not overwritten.
             let _ = self.emit(DeviceEvent::SaveProgress {
                 bank,
                 phase: SavePhase::Saved,
             });
             return;
         };
-        let Request::Write { offset, data, .. } = req else {
-            unreachable!("Image::write_plan always yields Request::Write");
-        };
+        // The plan covers exactly the base→target diff range.
+        let changed = usize::from(offset)..usize::from(offset) + data.len();
 
         let _ = self.emit(DeviceEvent::SaveProgress {
             bank,
@@ -354,6 +441,7 @@ impl Worker {
                 offset,
                 expected: data.clone(),
                 target: image,
+                changed,
                 total_chunks,
                 sent_chunks: 0,
                 last_frame: None,
@@ -473,16 +561,10 @@ impl Worker {
                 offset,
                 bytes,
             } => {
-                if let Some(existing) = self.images.get(bank) {
-                    let start = *offset as usize;
-                    let end = start.saturating_add(bytes.len());
-                    if end <= existing.bytes().len() {
-                        let mut patched = existing.bytes().to_vec();
-                        patched[start..end].copy_from_slice(bytes);
-                        if let Ok(updated) = Image::new(*bank, patched) {
-                            self.images.insert(*bank, updated);
-                        }
-                    }
+                if let Some(updated) =
+                    Image::refreshed(self.images.get(bank), *bank, *offset, bytes)
+                {
+                    self.images.insert(*bank, updated);
                 }
             }
             _ => {}
@@ -538,6 +620,7 @@ impl Worker {
                                 offset,
                                 expected,
                                 target,
+                                changed,
                                 ..
                             },
                         ..
@@ -545,7 +628,7 @@ impl Worker {
                 {
                     self.active_save = Some(ActiveSave {
                         bank,
-                        stage: SaveStage::Checking { target },
+                        stage: SaveStage::Checking { target, changed },
                     });
                     if !self.emit(DeviceEvent::SaveProgress {
                         bank,
@@ -573,12 +656,19 @@ impl Worker {
                 );
                 if checking
                     && let Some(ActiveSave {
-                        stage: SaveStage::Checking { target },
+                        stage: SaveStage::Checking { target, changed },
                         ..
                     }) = self.active_save.take()
                 {
                     if ok {
-                        self.images.insert(bank, target);
+                        // Merge the written bytes into the freshest cached image, so a refresh
+                        // that arrived during the save survives outside the changed range.
+                        let merged = self
+                            .images
+                            .get(&bank)
+                            .and_then(|current| current.merged(&target, &changed))
+                            .unwrap_or(target);
+                        self.images.insert(bank, merged);
                         if !self.emit(DeviceEvent::SaveProgress {
                             bank,
                             phase: SavePhase::Saved,
@@ -664,6 +754,17 @@ impl Worker {
             }
         }
         let _ = self.emit(DeviceEvent::Disconnected);
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if self.vibration_used {
+            // Motor durations are host-side timers; never leave a motor running on exit.
+            let _ = self
+                .transport
+                .write(&gamesir_proto::commands::vibrate(0, 0));
+        }
     }
 }
 

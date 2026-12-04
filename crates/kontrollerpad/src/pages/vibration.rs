@@ -3,7 +3,7 @@
 use egui::Ui;
 use gamesir_proto::profile::{FieldId, Motor, Value};
 
-use super::{ghost_button, heading, is_staged, para, pct_slider, section_label};
+use super::{ghost_button, heading, is_staged, para, pct_slider, section_label, switch};
 use crate::model::{AppModel, UiMsg};
 
 const MOTORS: [(Motor, &str); 4] = [
@@ -41,8 +41,17 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
                     msgs.push(UiMsg::Edit(field, Value::Motor(next)));
                 }
             }
+            section_label(ui, "Live test");
+            let on = model.trigger_vibration_test();
+            if switch(ui, "Test grip vibration with LT/RT", on) {
+                msgs.push(UiMsg::SetTriggerVibrationTest(!on));
+            }
+            para(
+                ui,
+                "Pull LT for the left grip and RT for the right grip. Release to stop.",
+            );
             ui.add_space(22.0);
-            // Sent at once for one second, as in the official app; nothing is staged.
+            // One-second preview chosen for this app; nothing is staged.
             if ghost_button(ui, "Test vibration", model.connected(), None).clicked() {
                 msgs.push(UiMsg::Vibrate);
             }

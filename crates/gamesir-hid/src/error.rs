@@ -2,8 +2,8 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-/// Shell command that installs the udev rule granting the seat user access.
-const UDEV_FIX: &str = "sudo cp 70-gamesir.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger";
+/// Does not depend on the shell's working directory; the installer prints the exact source path.
+const UDEV_FIX: &str = "run install.sh from the KontrollerPad release and follow its sudo command to install /etc/udev/rules.d/70-gamesir.rules, then run sudo udevadm control --reload-rules && sudo udevadm trigger and reconnect the controller";
 
 #[derive(Debug)]
 pub enum HidError {

@@ -1,5 +1,4 @@
-//! Lights page: the hue ring that drives the room, brightness, Solid / Animated, the light switch
-//! and the animated frames editor.
+//! Global lighting, saved-animation preview and frame editing.
 
 use egui::accesskit::{Action, ActionData};
 use egui::epaint::{Mesh, Vertex};
@@ -7,9 +6,12 @@ use egui::{
     Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2,
     WidgetInfo, WidgetType,
 };
-use gamesir_proto::light::{FRAMES, LightField, LightValue, SLOTS, SOLID_KIND, Zone};
+use gamesir_proto::light::{FRAMES, LightField, LightValue, SOLID_KIND, Zone};
 
-use super::{heading, local, para, pct_slider, section_label, segmented, set_local, switch};
+use super::{
+    ghost_button, heading, local, para, pct_slider, scalar_slider, section_label, segmented,
+    set_local, switch,
+};
 use crate::model::{AppModel, StagedField, UiMsg};
 use crate::theme;
 
@@ -24,20 +26,24 @@ const CORE: f32 = OUTER - 62.0;
 const SEGMENTS: usize = 180;
 /// Saturation and lightness used when the current colour has none to keep (the mockup's drag).
 const DEFAULT_SL: (f32, f32) = (0.92, 0.62);
-/// The zones a solid colour paints: everything the official UI shows (it omits `Unused`).
-const SOLID_ZONES: [Zone; 4] = [Zone::LeftGrip, Zone::RightGrip, Zone::Profile, Zone::Home];
-const ZONE_ROWS: [(Zone, &str); 5] = [
+/// Persistent animation slots exposed by the official Cyclone 2 UI (`ConfigIndex` 0..=3).
+/// Slot index 4 is temporary preview storage that `LightProfile::get(ActiveSlot)` clamps to 0.
+const PERSISTENT_SLOTS: usize = 4;
+/// The four physical Cyclone 2 RGB zones in official `LightBulbs` order (verified via `0x12`):
+/// RGB0 = Left grip, RGB3 = Home button, RGB1 = Right grip, RGB4 = Bottom light.
+/// RGB2 (`Zone::Unused`) is not wired on Cyclone 2 and is omitted from the UI.
+const PHYSICAL_ZONES: [(Zone, &str); 4] = [
     (Zone::LeftGrip, "Left grip"),
+    (Zone::Profile, "Home button"),
     (Zone::RightGrip, "Right grip"),
-    (Zone::Profile, "Profile light"),
-    (Zone::Home, "Home button"),
-    (Zone::Unused, "Unused zone"),
+    (Zone::Home, "Bottom light"),
 ];
+/// The zones a solid "All zones" edit paints: every physical Cyclone 2 zone (omits `Unused`).
+const SOLID_ZONES: [Zone; 4] = [Zone::LeftGrip, Zone::Profile, Zone::RightGrip, Zone::Home];
 
 /// Frames editor selection, kept in egui memory.
 #[derive(Clone, Copy, Default)]
 struct Cell {
-    slot: Option<u8>,
     frame: u8,
     zone: usize,
 }
@@ -49,7 +55,7 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             heading(ui, "Grip lights");
-            para(ui, "The colour your controller glows in this profile.");
+            para(ui, "Global lighting, shared by every controller profile.");
             if model.light_profile().is_none() {
                 ui.add_space(12.0);
                 para(ui, "Reading the lights from the controller.");
@@ -82,37 +88,57 @@ fn light_edited(model: &AppModel, field: LightField) -> bool {
 }
 
 fn body(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
-    let active = byte(model, LightField::ActiveSlot);
-    let active = if usize::from(active) < SLOTS {
-        active
-    } else {
-        0
-    };
-    let kind = byte(model, LightField::Kind(active));
-    let animated = kind != SOLID_KIND;
+    let active = byte(model, LightField::ActiveSlot).min((PERSISTENT_SLOTS - 1) as u8);
+    let count = byte(model, LightField::Kind(active)).clamp(1, FRAMES as u8);
+    let animated = count > SOLID_KIND;
+    let playing: Option<bool> = local(ui, "lights.playing");
+    let playing = playing.unwrap_or(true);
     let mut cell: Cell = local(ui, "lights.cell");
-    let slot = cell.slot.unwrap_or(active);
-
-    // The ring edits frame 0 of the active animation when solid, or the selected cell.
+    cell.frame = cell.frame.min(count - 1);
+    cell.zone = cell.zone.min(PHYSICAL_ZONES.len() - 1);
+    let mut solid_zone: Option<usize> = local(ui, "lights.solid_zone");
+    solid_zone = solid_zone.map(|z| z.min(PHYSICAL_ZONES.len() - 1));
+    let previous_frame = cell.frame;
     let current = if animated {
         rgb(
             model,
             LightField::Frame {
-                slot,
+                slot: active,
                 frame: cell.frame,
-                zone: ZONE_ROWS[cell.zone].0,
+                zone: PHYSICAL_ZONES[cell.zone].0,
             },
         )
     } else {
-        model.light_rgb()
+        let zone = solid_zone.map_or(Zone::LeftGrip, |z| PHYSICAL_ZONES[z].0);
+        rgb(
+            model,
+            LightField::Frame {
+                slot: active,
+                frame: 0,
+                zone,
+            },
+        )
     };
-    if let Some(next) = hue_ring(ui, current) {
+    let mut next_color = hue_ring(ui, current);
+    if let Some(custom) = color_controls(ui, current) {
+        next_color = Some(custom);
+    }
+    if let Some(next) = next_color {
         if animated {
             msgs.push(UiMsg::EditLight(
                 LightField::Frame {
-                    slot,
+                    slot: active,
                     frame: cell.frame,
-                    zone: ZONE_ROWS[cell.zone].0,
+                    zone: PHYSICAL_ZONES[cell.zone].0,
+                },
+                LightValue::Rgb(next),
+            ));
+        } else if let Some(z) = solid_zone {
+            msgs.push(UiMsg::EditLight(
+                LightField::Frame {
+                    slot: active,
+                    frame: 0,
+                    zone: PHYSICAL_ZONES[z].0,
                 },
                 LightValue::Rgb(next),
             ));
@@ -129,18 +155,19 @@ fn body(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
             }
         }
     }
-
+    if !animated {
+        solid_zone_picker(ui, model, active, &mut solid_zone);
+    }
     let bright = LightField::Brightness(active);
-    if let Some(v) = pct_slider(
+    if let Some(value) = pct_slider(
         ui,
         "Brightness",
         byte(model, bright),
         0..=100,
         light_edited(model, bright),
     ) {
-        msgs.push(UiMsg::EditLight(bright, LightValue::Byte(v)));
+        msgs.push(UiMsg::EditLight(bright, LightValue::Byte(value)));
     }
-
     ui.add_space(18.0);
     if let Some(i) = segmented(
         ui,
@@ -148,50 +175,263 @@ fn body(ui: &mut Ui, model: &AppModel, msgs: &mut Vec<UiMsg>) {
         &["Solid", "Animated"],
         Some(usize::from(animated)),
     ) {
-        let base = model
-            .light_profile()
-            .map(|p| p.get(LightField::Kind(active)));
-        let next = match (i, base) {
-            (0, _) => SOLID_KIND,
-            (_, Some(LightValue::Byte(k))) if k != SOLID_KIND && k > 0 => k,
-            _ => FRAMES as u8,
-        };
+        let next = if i == 0 { 1 } else { count.max(2) };
         msgs.push(UiMsg::EditLight(
             LightField::Kind(active),
             LightValue::Byte(next),
         ));
+        if i == 0 && !playing {
+            set_local(ui, "lights.playing", Some(true));
+            msgs.push(UiMsg::PlayAnimation {
+                playing: true,
+                frame: 1,
+            });
+        }
     }
-
-    ui.add_space(14.0);
-    // The official app sends the light switch at once; the pad does not report it, so the
-    // switch remembers what it last sent.
-    let off: bool = local(ui, "lights.off");
-    if switch(ui, "Light on", !off) {
-        set_local(ui, "lights.off", !off);
-        msgs.push(UiMsg::ToggleLight(off));
-    }
-
     if animated {
-        frames_editor(ui, model, &mut cell, slot);
-        set_local(ui, "lights.cell", cell);
+        if switch(ui, "Play animation", playing) {
+            set_local(ui, "lights.playing", Some(!playing));
+            msgs.push(UiMsg::PlayAnimation {
+                playing: !playing,
+                frame: cell.frame + 1,
+            });
+        }
+        if model
+            .staged()
+            .iter()
+            .any(|(field, _)| matches!(field, StagedField::Light(_)))
+        {
+            para(
+                ui,
+                "Preview uses the saved animation. Save first to preview your edits.",
+            );
+        }
     }
+    section_label(ui, "Animation");
+    if let Some(i) = segmented(
+        ui,
+        "lights.slot",
+        &["1", "2", "3", "4"],
+        Some(usize::from(active)),
+    ) {
+        msgs.push(UiMsg::EditLight(
+            LightField::ActiveSlot,
+            LightValue::Byte(i as u8),
+        ));
+        cell.frame = 0;
+    }
+    section_label(ui, "Presets");
+    ui.horizontal_wrapped(|ui| {
+        for (name, speed, frames) in PRESETS {
+            if ghost_button(ui, name, true, None).clicked() {
+                apply_preset(active, *speed, frames, msgs);
+                cell.frame = 0;
+            }
+        }
+    });
+    if animated {
+        let speed = LightField::Speed(active);
+        if let Some(value) = scalar_slider(
+            ui,
+            "Animation speed",
+            byte(model, speed),
+            0..=20,
+            light_edited(model, speed),
+        ) {
+            msgs.push(UiMsg::EditLight(speed, LightValue::Byte(value)));
+        }
+        frames_editor(ui, model, &mut cell, active, count);
+        ui.horizontal_wrapped(|ui| {
+            if ghost_button(ui, "Add frame", usize::from(count) < FRAMES, None).clicked() {
+                msgs.push(UiMsg::EditLight(
+                    LightField::Kind(active),
+                    LightValue::Byte(count + 1),
+                ));
+            }
+            if ghost_button(ui, "Remove frame", count > 1, None).clicked() {
+                msgs.push(UiMsg::EditLight(
+                    LightField::Kind(active),
+                    LightValue::Byte(count - 1),
+                ));
+                cell.frame = cell.frame.min(count - 2);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ghost_button(ui, "Move frame left", cell.frame > 0, None).clicked() {
+                swap_frames(model, active, cell.frame, cell.frame - 1, msgs);
+                cell.frame -= 1;
+            }
+            if ghost_button(ui, "Move frame right", cell.frame + 1 < count, None).clicked() {
+                swap_frames(model, active, cell.frame, cell.frame + 1, msgs);
+                cell.frame += 1;
+            }
+        });
+        if cell.frame != previous_frame {
+            msgs.push(UiMsg::PlayAnimation {
+                playing,
+                frame: cell.frame + 1,
+            });
+        }
+    }
+    section_label(ui, "Copy animation");
+    ui.horizontal_wrapped(|ui| {
+        for (destination, name) in ["To 1", "To 2", "To 3", "To 4"].iter().enumerate() {
+            if ghost_button(ui, name, destination != usize::from(active), None).clicked() {
+                copy_animation(model, active, destination as u8, msgs);
+                msgs.push(UiMsg::EditLight(
+                    LightField::ActiveSlot,
+                    LightValue::Byte(destination as u8),
+                ));
+                cell.frame = 0;
+            }
+        }
+    });
+    section_label(ui, "Lighting options");
+    for (field, name) in [
+        (LightField::AudioReactive, "Audio-reactive lighting"),
+        (LightField::RaiseWakeUp, "Raise to wake"),
+    ] {
+        if let Some(LightValue::Bool(on)) = model.effective_light(field)
+            && switch(ui, name, on)
+        {
+            msgs.push(UiMsg::EditLight(field, LightValue::Bool(!on)));
+        }
+    }
+    section_label(ui, "Sleep after");
+    const TIMES: [u8; 5] = [0, 1, 5, 10, 20];
+    let at = TIMES
+        .iter()
+        .position(|&value| value == byte(model, LightField::StandbyTime));
+    if let Some(i) = segmented(
+        ui,
+        "lights.sleep.short",
+        &["Never", "1 min", "5 min"],
+        at.filter(|&i| i < 3),
+    ) {
+        msgs.push(UiMsg::EditLight(
+            LightField::StandbyTime,
+            LightValue::Byte(TIMES[i]),
+        ));
+    }
+    if let Some(i) = segmented(
+        ui,
+        "lights.sleep.long",
+        &["10 min", "20 min"],
+        at.and_then(|i| i.checked_sub(3)),
+    ) {
+        msgs.push(UiMsg::EditLight(
+            LightField::StandbyTime,
+            LightValue::Byte(TIMES[i + 3]),
+        ));
+    }
+    set_local(ui, "lights.cell", cell);
+    set_local(ui, "lights.solid_zone", solid_zone);
 }
 
-/// Five animations × eight frames × five zones: pick an animation, then a cell; the ring above
-/// edits the picked cell.
-fn frames_editor(ui: &mut Ui, model: &AppModel, cell: &mut Cell, slot: u8) {
-    section_label(ui, "Animation");
-    let names: Vec<String> = (1..=SLOTS).map(|n| n.to_string()).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    if let Some(i) = segmented(ui, "lights.slot", &names, Some(usize::from(slot))) {
-        cell.slot = Some(i as u8);
+/// Saturation/lightness sliders, hex input, and White/Off quick buttons so any custom RGB color
+/// can be picked (not only fixed-saturation ring hues).
+fn color_controls(ui: &mut Ui, current: [u8; 3]) -> Option<[u8; 3]> {
+    let mut picked = None;
+    let (h, s, l) = rgb_to_hsl(current);
+    let sat_pct = (s * 100.0).round().clamp(0.0, 100.0) as u8;
+    let light_pct = (l * 100.0).round().clamp(0.0, 100.0) as u8;
+
+    ui.horizontal_wrapped(|ui| {
+        if ghost_button(ui, "White", true, None).clicked() {
+            picked = Some([255, 255, 255]);
+        }
+        if ghost_button(ui, "Off", true, None).clicked() {
+            picked = Some([0, 0, 0]);
+        }
+        let hex_key = "lights.hex.buf";
+        let hex_src_key = "lights.hex.src";
+        let expected = format!("#{:02X}{:02X}{:02X}", current[0], current[1], current[2]);
+        let mut buf: String = local(ui, hex_key);
+        let prev_src: Option<[u8; 3]> = local(ui, hex_src_key);
+        if prev_src != Some(current) || buf.is_empty() {
+            buf = expected;
+            set_local(ui, hex_src_key, Some(current));
+        }
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut buf)
+                .id_salt("lights.hex")
+                .desired_width(88.0)
+                .char_limit(7)
+                .hint_text("#RRGGBB"),
+        );
+        if resp.changed()
+            && let Some(rgb) = parse_hex_rgb(&buf)
+            && rgb != current
+        {
+            picked = Some(rgb);
+            set_local(ui, hex_src_key, Some(rgb));
+        }
+        set_local(ui, hex_key, buf);
+    });
+
+    if let Some(next_s) = pct_slider(ui, "Saturation", sat_pct, 0..=100, false) {
+        let use_l = if l <= 0.01 || l >= 0.99 { 0.5 } else { l };
+        let rgb = hsl_to_rgb(h, f32::from(next_s) / 100.0, use_l);
+        if rgb != current {
+            picked = Some(rgb);
+        }
     }
+    if let Some(next_l) = pct_slider(ui, "Lightness", light_pct, 0..=100, false) {
+        let rgb = hsl_to_rgb(h, s, f32::from(next_l) / 100.0);
+        if rgb != current {
+            picked = Some(rgb);
+        }
+    }
+    picked
+}
+
+fn parse_hex_rgb(input: &str) -> Option<[u8; 3]> {
+    let s = input.trim().strip_prefix('#').unwrap_or(input.trim());
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+/// Lets the user paint all four physical zones together or select an individual bulb in Solid mode.
+fn solid_zone_picker(ui: &mut Ui, model: &AppModel, slot: u8, solid_zone: &mut Option<usize>) {
+    section_label(ui, "Light zones");
+    ui.horizontal_wrapped(|ui| {
+        let all_accent = solid_zone.is_none().then_some(theme::BRASS);
+        if ghost_button(ui, "All zones", true, all_accent).clicked() {
+            *solid_zone = None;
+        }
+        for (idx, (zone, name)) in PHYSICAL_ZONES.iter().enumerate() {
+            let field = LightField::Frame {
+                slot,
+                frame: 0,
+                zone: *zone,
+            };
+            let c = rgb(model, field);
+            let accent = if *solid_zone == Some(idx) {
+                Some(theme::BRASS)
+            } else if light_edited(model, field) {
+                Some(theme::SIGNAL)
+            } else {
+                Some(Color32::from_rgb(c[0], c[1], c[2]))
+            };
+            if ghost_button(ui, name, true, accent).clicked() {
+                *solid_zone = Some(idx);
+            }
+        }
+    });
+}
+
+fn frames_editor(ui: &mut Ui, model: &AppModel, cell: &mut Cell, slot: u8, count: u8) {
     section_label(ui, "Frames");
     const LABEL_W: f32 = 104.0;
     const GAP: f32 = 5.0;
     let width = ui.available_width();
-    let sw = ((width - LABEL_W) / FRAMES as f32 - GAP).max(10.0);
-    for (z, (zone, name)) in ZONE_ROWS.iter().enumerate() {
+    let sw = ((width - LABEL_W) / f32::from(count) - GAP).clamp(10.0, 32.0);
+    for (z, (zone, name)) in PHYSICAL_ZONES.iter().enumerate() {
         let (row, _) = ui.allocate_exact_size(Vec2::new(width, sw + GAP), Sense::hover());
         ui.painter().text(
             Pos2::new(row.left(), row.center().y),
@@ -200,7 +440,7 @@ fn frames_editor(ui: &mut Ui, model: &AppModel, cell: &mut Cell, slot: u8) {
             theme::plex(13.0),
             theme::DIM,
         );
-        for f in 0..FRAMES as u8 {
+        for f in 0..count {
             let rect = Rect::from_min_size(
                 Pos2::new(row.left() + LABEL_W + f32::from(f) * (sw + GAP), row.top()),
                 Vec2::splat(sw),
@@ -242,6 +482,130 @@ fn frames_editor(ui: &mut Ui, model: &AppModel, cell: &mut Cell, slot: u8) {
         }
     }
 }
+
+fn copy_animation(model: &AppModel, source: u8, destination: u8, msgs: &mut Vec<UiMsg>) {
+    for (from, to) in [
+        (LightField::Kind(source), LightField::Kind(destination)),
+        (
+            LightField::EffectCount(source),
+            LightField::EffectCount(destination),
+        ),
+        (LightField::Speed(source), LightField::Speed(destination)),
+        (
+            LightField::Brightness(source),
+            LightField::Brightness(destination),
+        ),
+    ] {
+        if let Some(value) = model.effective_light(from) {
+            msgs.push(UiMsg::EditLight(to, value));
+        }
+    }
+    for frame in 0..FRAMES as u8 {
+        for zone in Zone::ALL {
+            let from = LightField::Frame {
+                slot: source,
+                frame,
+                zone,
+            };
+            let to = LightField::Frame {
+                slot: destination,
+                frame,
+                zone,
+            };
+            if let Some(value) = model.effective_light(from) {
+                msgs.push(UiMsg::EditLight(to, value));
+            }
+        }
+    }
+}
+
+fn swap_frames(model: &AppModel, slot: u8, a: u8, b: u8, msgs: &mut Vec<UiMsg>) {
+    for zone in Zone::ALL {
+        let first = LightField::Frame {
+            slot,
+            frame: a,
+            zone,
+        };
+        let second = LightField::Frame {
+            slot,
+            frame: b,
+            zone,
+        };
+        msgs.push(UiMsg::EditLight(first, LightValue::Rgb(rgb(model, second))));
+        msgs.push(UiMsg::EditLight(second, LightValue::Rgb(rgb(model, first))));
+    }
+}
+
+fn apply_preset(slot: u8, speed: u8, frames: &[[u32; 5]], msgs: &mut Vec<UiMsg>) {
+    msgs.push(UiMsg::EditLight(
+        LightField::Speed(slot),
+        LightValue::Byte(speed),
+    ));
+    msgs.push(UiMsg::EditLight(
+        LightField::Kind(slot),
+        LightValue::Byte(frames.len() as u8),
+    ));
+    for frame in 0..FRAMES as u8 {
+        for zone in Zone::ALL {
+            let color = frames
+                .get(usize::from(frame))
+                .map_or(0, |colors| colors[zone.index()]);
+            let color = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
+            msgs.push(UiMsg::EditLight(
+                LightField::Frame { slot, frame, zone },
+                LightValue::Rgb(color),
+            ));
+        }
+    }
+}
+
+// Official renderer module 65; convertFrame in C2 module1741 maps RGB0..4 in this order.
+const PRESETS: &[(&str, u8, &[[u32; 5]])] = &[
+    (
+        "Flow",
+        17,
+        &[
+            [0x00FF00, 0xFFFF00, 0x0000FF, 0xFF0000, 0xFF0000],
+            [0x0000FF, 0x00FF80, 0xFF0000, 0xFF8000, 0xFFFF00],
+            [0x800080, 0x0000FF, 0xFF80FF, 0xFFFF00, 0x00FF00],
+            [0xFF0000, 0xFF0000, 0x808000, 0x14FF01, 0x0000FF],
+            [0xFF0000, 0x808000, 0x008000, 0x000FFF, 0xFF0080],
+        ],
+    ),
+    (
+        "Rainbow",
+        10,
+        &[
+            [0xFF0000; 5],
+            [0xFFA500; 5],
+            [0xFFFF00; 5],
+            [0x00FF00; 5],
+            [0x00FFFF; 5],
+            [0x0000FF; 5],
+            [0xFF00FF; 5],
+            [0xFF0000; 5],
+        ],
+    ),
+    (
+        "Pulse",
+        5,
+        &[
+            [0x8000FF, 0x8000FF, 0xFF0000, 0xFF00C8, 0xFF0000],
+            [0x0080FF, 0x0080FF, 0x000000, 0x0080FF, 0x000000],
+        ],
+    ),
+    (
+        "Standoff",
+        10,
+        &[[0x0040FF, 0xFF0500, 0x00B3FF, 0xFFFFFF, 0xFF0500]],
+    ),
+    (
+        "Alarm",
+        18,
+        &[[0xFF0000; 5], [0; 5], [0xFF0000; 5], [0; 5], [0; 5], [0; 5]],
+    ),
+    ("Disable", 10, &[[0; 5]]),
+];
 
 /// The 250 px hue ring with its handle and the hex readout in a core of the current colour.
 /// Returns the new colour while the user drags (or sets the accessible value).

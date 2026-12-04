@@ -14,4 +14,4 @@ pub use error::HidError;
 pub use holders::other_holders;
 pub use transport::{HidrawTransport, Transport};
 pub use watch::{WatchEvent, Watcher};
-pub use worker::{Command, DeviceEvent, DeviceHandle, SavePhase, spawn};
+pub use worker::{Command, DeviceEvent, DeviceHandle, SAVE_REJECTED_STALE, SavePhase, spawn};

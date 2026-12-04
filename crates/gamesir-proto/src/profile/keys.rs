@@ -191,6 +191,8 @@ pub struct KeyCode(pub u8);
 impl KeyCode {
     /// No key: what the official app writes for an empty slot or a name it does not know.
     pub const NONE: KeyCode = KeyCode(0);
+    /// Explicitly suppress the output (`NC`), unlike an empty/default mapping.
+    pub const NC: KeyCode = KeyCode(255);
 
     /// The official `hn.Button` name, or `None` for a code the official app does not know.
     pub fn name(self) -> Option<&'static str> {

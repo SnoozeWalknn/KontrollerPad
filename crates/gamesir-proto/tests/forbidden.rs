@@ -61,3 +61,9 @@ fn no_builder_emits_forbidden_ops() {
 fn write_past_image_end_panics() {
     commands::write_range(Bank::Light, 600, &[0; 36]);
 }
+
+#[test]
+#[should_panic]
+fn set_device_id_offset_panics() {
+    commands::write_range(Bank::Profile(Slot::new(4).unwrap()), 0x039E, &[1]);
+}

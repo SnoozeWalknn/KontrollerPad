@@ -793,14 +793,14 @@ fn commands_forward_to_session_and_never_auto_switch() {
         "expected op 22 SetMacroRecord in {ops:?}"
     );
 
-    // Dropping tx must also shut the worker down cleanly.
-    drop(handle.tx);
+    // Explicit shutdown closes the worker's event channel; dropping the handle then joins it.
+    handle.tx.send(Command::Shutdown).unwrap();
     loop {
         match handle.rx.recv_timeout(TIMEOUT) {
             Ok(_) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                panic!("worker did not exit after dropping tx")
+                panic!("worker did not exit after shutdown")
             }
         }
     }
@@ -1232,4 +1232,128 @@ fn reread_command_reads_fresh_bank_image_from_device() {
     assert_eq!(reads_after, reads_before + 12);
 
     handle.tx.send(Command::Shutdown).unwrap();
+}
+
+#[test]
+fn stale_save_sends_no_writes_then_a_fresh_save_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let backups = BackupDir::at(tmp.path().to_path_buf());
+    let state = Arc::new(Mutex::new(SharedState::default()));
+    let mut handle = spawn(
+        pad_info("stale-base"),
+        Box::new(FakeTransport::new(state.clone())),
+        backups.clone(),
+    );
+    wait_for_initial_load(&handle);
+    let bank = profile(4);
+    let fresh = sample_image(bank);
+    let mut stale = fresh.bytes().to_vec();
+    stale[10] ^= 0xAA;
+    let stale = Image::new(bank, stale).unwrap();
+    let mut target = stale.bytes().to_vec();
+    target[20] ^= 0x55;
+    handle
+        .tx
+        .send(Command::Save {
+            image: Image::new(bank, target).unwrap(),
+            base: stale,
+        })
+        .unwrap();
+    let events = recv_until(&handle, |event| {
+        matches!(
+            event,
+            DeviceEvent::SaveProgress {
+                phase: SavePhase::Failed(_),
+                ..
+            }
+        )
+    });
+    assert!(events.iter().any(|event| matches!(event, DeviceEvent::SaveProgress { phase: SavePhase::Failed(message), .. } if message == "The controller changed; review and save again")));
+    assert_eq!(state.lock().unwrap().op3_count, 0);
+    assert!(!backups.file_for(bank).exists());
+    let mut target = fresh.bytes().to_vec();
+    target[20] ^= 0x55;
+    handle
+        .tx
+        .send(Command::Save {
+            image: Image::new(bank, target).unwrap(),
+            base: fresh.clone(),
+        })
+        .unwrap();
+    recv_until(
+        &handle,
+        |event| matches!(event, DeviceEvent::SaveProgress { bank: b, phase: SavePhase::Saved } if *b == bank),
+    );
+    assert!(state.lock().unwrap().op3_count > 0);
+    assert_eq!(fs::read(backups.file_for(bank)).unwrap(), fresh.bytes());
+    handle.shutdown_and_join();
+}
+
+#[test]
+fn worker_stops_motors_on_shutdown_only_if_vibration_was_used() {
+    let tmp = TempDir::new().unwrap();
+    let backups = BackupDir::at(tmp.path().to_path_buf());
+
+    // Case 1: vibration never used -> no op 32 on shutdown.
+    let idle_state = Arc::new(Mutex::new(SharedState::default()));
+    let mut idle_handle = spawn(
+        pad_info("vib-idle"),
+        Box::new(FakeTransport::new(idle_state.clone())),
+        backups.clone(),
+    );
+    wait_for_initial_load(&idle_handle);
+    idle_handle.shutdown_and_join();
+    let idle_vibs: Vec<_> = idle_state
+        .lock()
+        .unwrap()
+        .sent_frames
+        .iter()
+        .filter(|f| f.as_bytes()[1] == 32)
+        .copied()
+        .collect();
+    assert!(
+        idle_vibs.is_empty(),
+        "unexpected vibrate frames when never used: {idle_vibs:?}"
+    );
+
+    // Case 2: nonzero vibration sent -> shutdown must emit explicit vibrate(0, 0).
+    let active_state = Arc::new(Mutex::new(SharedState::default()));
+    let mut active_handle = spawn(
+        pad_info("vib-active"),
+        Box::new(FakeTransport::new(active_state.clone())),
+        backups,
+    );
+    wait_for_initial_load(&active_handle);
+    active_handle
+        .tx
+        .send(Command::Vibrate {
+            left: 255,
+            right: 128,
+            duration: Duration::from_secs(5),
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !active_state.lock().unwrap().sent_ops.contains(&32)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    active_handle.shutdown_and_join();
+    let vib_frames: Vec<_> = active_state
+        .lock()
+        .unwrap()
+        .sent_frames
+        .iter()
+        .filter(|f| f.as_bytes()[1] == 32)
+        .copied()
+        .collect();
+    assert!(
+        vib_frames.len() >= 2,
+        "expected start + shutdown stop frames, got {vib_frames:?}"
+    );
+    assert_eq!(
+        vib_frames.last(),
+        Some(&gamesir_proto::commands::vibrate(0, 0)),
+        "last vibration frame on worker drop must stop both motors"
+    );
 }

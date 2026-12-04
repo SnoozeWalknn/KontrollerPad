@@ -21,17 +21,18 @@ use gamesir_proto::profile::{
 };
 use gamesir_proto::session::SessionEvent;
 
-/// Vibration test duration, as in the official app.
+/// How long a vibration preview runs.
 const VIBRATE_PREVIEW_DURATION: Duration = Duration::from_millis(1000);
-/// Fallback motor intensity when both grip motors are set to 0 during a vibration test.
-const VIBRATE_FALLBACK_INTENSITY: u8 = 50;
+/// How long each live LT/RT preview pulse lasts before auto-stop if ticks cease.
+const VIBRATE_TRIGGER_DURATION: Duration = Duration::from_millis(150);
+/// Fallback motor wire intensity (0..=255) when both grip motors are set to 0 during a timed test.
+/// Matches the official `idenfity` command (`left: 255, right: 255, duration: 1000`).
+const VIBRATE_FALLBACK_INTENSITY: u8 = 255;
 /// Wired USB product IDs for the Cyclone 2 (R4).
 const USB_PIDS: [u16; 2] = [0x101D, 0x1053];
 /// Official `Va` default output codes (prettified `main.pretty.js` line 11878).
 const OUTPUT_LEFT_STICK: u8 = 1;
 const OUTPUT_RIGHT_STICK: u8 = 2;
-/// Official `Pn.getKeyMapValue("NC")` code for unassigned motion trigger key (line 12040).
-const KEY_NC: KeyCode = KeyCode(255);
 /// Official `D(3)` motor default intensity from `resetProfile` (lines 12106–12111, 5650).
 const DEFAULT_MOTOR_INTENSITY: u8 = 75;
 
@@ -91,6 +92,8 @@ pub enum StagedValue {
 pub enum UiMsg {
     SelectPage(Page),
     SelectButton(Button),
+    /// Selects the stick the Sticks page edits.
+    SelectStick(Stick),
     Edit(FieldId, Value),
     EditLight(LightField, LightValue),
     Reset(ResetScope),
@@ -99,10 +102,19 @@ pub enum UiMsg {
     SwitchProfile(SwitchTarget),
     BackToLast,
     Vibrate,
-    ToggleLight(bool),
+    SetTriggerVibrationTest(bool),
+    VibrationPreviewTick,
+    /// Plays or pauses the light animation; `frame` is 1..=8, as the Lights UI counts them.
+    PlayAnimation {
+        playing: bool,
+        frame: u8,
+    },
     Focus(bool),
     Restore(PathBuf),
-    SetMacroRecord { paddle: Paddle, on: bool },
+    SetMacroRecord {
+        paddle: Paddle,
+        on: bool,
+    },
 }
 
 /// Human-readable connection label derived from the USB product ID (R4).
@@ -122,21 +134,33 @@ pub struct AppModel {
     profile_known: bool,
     last_bank: Option<Bank>,
     selected_button: Option<Button>,
+    selected_stick: Stick,
     images: HashMap<Bank, Image>,
     staged: Vec<(StagedField, StagedValue)>,
-    pending_saves: HashMap<Bank, (Image, Vec<(StagedField, StagedValue)>)>,
+    pending_saves: HashMap<Bank, PendingSave>,
     pending_restores: HashSet<Bank>,
     save_phase: Option<(Bank, SavePhase)>,
     save_batch: Option<SaveBatch>,
+    /// The label the last completed save names ("Profile 1 and Lights").
+    last_save_label: Option<String>,
     last_saved_count: Option<usize>,
+    /// The last save was a restore from a backup, not a write of the user's edits.
+    last_save_was_restore: bool,
     connect_error: Option<String>,
     save_error: Option<String>,
     session_error: Option<String>,
     key_state: Option<KeyState>,
+    /// Counts the key-state reports seen, so a consumer can tell samples apart.
+    key_state_sequence: u64,
     firmware: Option<(String, String)>,
     holders: Vec<(u32, String)>,
     device: Option<PadInfo>,
     backup_dir: Option<BackupDir>,
+    demo_mode: bool,
+    trigger_vibration_test: bool,
+    focused: bool,
+    preview_output: (u8, u8),
+    light_preview_paused: bool,
 }
 
 impl Default for AppModel {
@@ -147,37 +171,58 @@ impl Default for AppModel {
             profile_known: false,
             last_bank: None,
             selected_button: None,
+            selected_stick: Stick::Left,
             images: HashMap::new(),
             staged: Vec::new(),
             pending_saves: HashMap::new(),
             pending_restores: HashSet::new(),
             save_phase: None,
             save_batch: None,
+            last_save_label: None,
             last_saved_count: None,
+            last_save_was_restore: false,
             connect_error: None,
             save_error: None,
             session_error: None,
             key_state: None,
+            key_state_sequence: 0,
             firmware: None,
             holders: Vec::new(),
             device: None,
             backup_dir: None,
+            demo_mode: false,
+            trigger_vibration_test: false,
+            focused: true,
+            preview_output: (0, 0),
+            light_preview_paused: false,
         }
     }
 }
 
 impl AppModel {
     /// Records that a controller has attached to the worker.
+    ///
+    /// The bank images of the previous connection are dropped: they describe a pad that is no
+    /// longer there, and saving against them would write the old bytes back. Staged edits and
+    /// an interrupted save's error survive until the user acts on them.
     pub fn on_connect(&mut self, info: PadInfo) {
         self.device = Some(info);
+        self.trigger_vibration_test = false;
+        self.preview_output = (0, 0);
+        self.light_preview_paused = false;
         self.holders.clear();
         self.key_state = None;
         self.firmware = None;
         self.session_error = None;
+        self.images.clear();
         self.pending_saves.clear();
         self.pending_restores.clear();
         self.save_batch = None;
-        self.save_phase = None;
+        // A failed save stays visible until the user acts on it; only the progress of a save
+        // that was still running belongs to the previous connection.
+        if !matches!(self.save_phase, Some((_, SavePhase::Failed(_)))) {
+            self.save_phase = None;
+        }
     }
 
     /// Processes a [`DeviceEvent`] from the background worker.
@@ -208,7 +253,12 @@ impl AppModel {
                 }
                 self.device = None;
                 self.key_state = None;
+                self.trigger_vibration_test = false;
+                self.preview_output = (0, 0);
+                self.light_preview_paused = false;
                 self.holders.clear();
+                // The pad is gone: its images describe hardware that is no longer attached.
+                self.images.clear();
                 self.pending_saves.clear();
                 self.pending_restores.clear();
                 self.save_batch = None;
@@ -227,11 +277,26 @@ impl AppModel {
     pub fn on_ui(&mut self, msg: UiMsg) -> Vec<Command> {
         match msg {
             UiMsg::SelectPage(page) => {
+                let prev = self.page;
                 self.page = page;
-                Vec::new()
+                let mut cmds = Vec::new();
+                if page != Page::Vibration {
+                    cmds.extend(self.stop_trigger_preview());
+                }
+                if prev == Page::Lights && page != Page::Lights && self.light_preview_paused {
+                    self.light_preview_paused = false;
+                    if self.connected() {
+                        cmds.push(Command::SetLightStatus { on: true, frame: 1 });
+                    }
+                }
+                cmds
             }
             UiMsg::SelectButton(button) => {
                 self.selected_button = Some(button);
+                Vec::new()
+            }
+            UiMsg::SelectStick(stick) => {
+                self.selected_stick = stick;
                 Vec::new()
             }
             UiMsg::Edit(field, value) => {
@@ -285,15 +350,18 @@ impl AppModel {
                 vec![Command::Switch(target)]
             }
             UiMsg::Vibrate => {
+                if !self.connected() {
+                    return Vec::new();
+                }
                 let left = match self.effective_value(self.active_bank, FieldId::Motor(Motor::Left))
                 {
-                    Some(Value::Motor(v)) => v,
-                    _ => DEFAULT_MOTOR_INTENSITY,
+                    Some(Value::Motor(v)) => motor_pct_to_wire(v),
+                    _ => motor_pct_to_wire(DEFAULT_MOTOR_INTENSITY),
                 };
                 let right =
                     match self.effective_value(self.active_bank, FieldId::Motor(Motor::Right)) {
-                        Some(Value::Motor(v)) => v,
-                        _ => DEFAULT_MOTOR_INTENSITY,
+                        Some(Value::Motor(v)) => motor_pct_to_wire(v),
+                        _ => motor_pct_to_wire(DEFAULT_MOTOR_INTENSITY),
                     };
                 let (left, right) = if left == 0 && right == 0 {
                     (VIBRATE_FALLBACK_INTENSITY, VIBRATE_FALLBACK_INTENSITY)
@@ -306,8 +374,56 @@ impl AppModel {
                     duration: VIBRATE_PREVIEW_DURATION,
                 }]
             }
-            UiMsg::ToggleLight(on) => vec![Command::SetLightStatus { on, frame: 0 }],
-            UiMsg::Focus(focused) => vec![Command::SetFocused(focused)],
+            UiMsg::SetTriggerVibrationTest(on) => {
+                self.trigger_vibration_test = on;
+                if on {
+                    Vec::new()
+                } else {
+                    self.stop_trigger_preview()
+                }
+            }
+            UiMsg::VibrationPreviewTick => {
+                if !self.trigger_vibration_test
+                    || !self.focused
+                    || self.page != Page::Vibration
+                    || !self.connected()
+                {
+                    return Vec::new();
+                }
+                let Some(state) = &self.key_state else {
+                    return Vec::new();
+                };
+                let output = (state.lt, state.rt);
+                if output == (0, 0) && self.preview_output == (0, 0) {
+                    return Vec::new();
+                }
+                self.preview_output = output;
+                let duration = if output == (0, 0) {
+                    Duration::ZERO
+                } else {
+                    VIBRATE_TRIGGER_DURATION
+                };
+                vec![Command::Vibrate {
+                    left: output.0,
+                    right: output.1,
+                    duration,
+                }]
+            }
+            UiMsg::PlayAnimation { playing, frame } => {
+                self.light_preview_paused = !playing;
+                if !self.connected() {
+                    return Vec::new();
+                }
+                vec![Command::SetLightStatus { on: playing, frame }]
+            }
+            UiMsg::Focus(focused) => {
+                self.focused = focused;
+                let mut commands = vec![Command::SetFocused(focused)];
+                if !focused {
+                    commands.extend(self.stop_trigger_preview());
+                }
+                commands
+            }
             UiMsg::Restore(path) => {
                 if let Some(bank) = bank_from_backup_path(&path) {
                     if self.is_bank_in_flight(bank) {
@@ -349,6 +465,42 @@ impl AppModel {
                 StagedField::Light(_) => true,
             })
             .count()
+    }
+
+    /// The staged edits a [`UiMsg::Save`] would not write now, grouped by bank.
+    ///
+    /// A Save writes the active profile bank and the Light bank, so edits parked on any
+    /// other profile bank stay staged until the user switches to it.
+    pub fn staged_elsewhere(&self) -> Vec<(Bank, usize)> {
+        let mut counts: Vec<(Bank, usize)> = Vec::new();
+        for (sf, _) in &self.staged {
+            let bank = match sf {
+                StagedField::Profile(bank, _) => *bank,
+                StagedField::Light(_) => Bank::Light,
+            };
+            if bank == self.active_bank || bank == Bank::Light {
+                continue;
+            }
+            match counts.iter_mut().find(|(b, _)| *b == bank) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((bank, 1)),
+            }
+        }
+        counts
+    }
+
+    /// What the tray says about the staged edits: how many, and where they sit.
+    pub fn staged_summary(&self) -> String {
+        let here = self.staged_count_for_save();
+        let elsewhere = self.staged_elsewhere();
+        let elsewhere_total: usize = elsewhere.iter().map(|(_, count)| *count).sum();
+        let where_else = elsewhere_where(&elsewhere);
+        match (here, elsewhere_total) {
+            (0, 0) => "No unsaved changes".to_owned(),
+            (0, total) => format!("{} on {where_else}", changes_text(total)),
+            (_, 0) => changes_text(here),
+            (here, total) => format!("{} ({total} on {where_else})", changes_text(here)),
+        }
     }
 
     /// Active ambient RGB color driving the window glow, overlaid with staged light edits.
@@ -406,14 +558,50 @@ impl AppModel {
     }
 
     /// Sentence-case label for the primary Save action button.
+    ///
+    /// The label names what the action writes: the active profile, the lights, or both.
     pub fn save_label(&self) -> String {
         match &self.save_phase {
             Some((_, SavePhase::BackingUp | SavePhase::Writing(_))) => "Writing".to_owned(),
             Some((_, SavePhase::Checking)) => "Checking".to_owned(),
-            Some((bank, SavePhase::Saved)) => format!("Saved to {}", bank_label(*bank)),
+            Some((bank, SavePhase::Saved)) => format!(
+                "Saved to {}",
+                self.last_save_label
+                    .clone()
+                    .unwrap_or_else(|| bank_label(*bank))
+            ),
             Some((_, SavePhase::Failed(_))) => "Save failed".to_owned(),
-            None => format!("Save to {}", bank_label(self.active_bank)),
+            None => format!("Save to {}", self.save_target_label()),
         }
+    }
+
+    /// The banks a [`UiMsg::Save`] would write right now: the active profile bank and the
+    /// Light bank, each when it has staged edits.
+    pub fn save_target_banks(&self) -> Vec<Bank> {
+        let mut banks = Vec::new();
+        if !self.profile_edits_for_save(self.active_bank).is_empty() {
+            banks.push(self.active_bank);
+        }
+        if !self.light_edits_for_save().is_empty() {
+            banks.push(Bank::Light);
+        }
+        banks
+    }
+
+    /// Whether a [`UiMsg::Save`] may run: every bank it would write must have a freshly
+    /// loaded image, so the save is based on what the pad holds right now.
+    pub fn save_ready(&self) -> bool {
+        let banks = self.save_target_banks();
+        !banks.is_empty() && banks.iter().all(|bank| self.images.contains_key(bank))
+    }
+
+    /// The user-facing name of what a Save writes right now.
+    fn save_target_label(&self) -> String {
+        let banks = self.save_target_banks();
+        if banks.is_empty() {
+            return bank_label(self.active_bank);
+        }
+        save_target_name(&banks)
     }
 
     pub fn current_page(&self) -> Page {
@@ -426,6 +614,43 @@ impl AppModel {
 
     pub fn selected_button(&self) -> Option<Button> {
         self.selected_button
+    }
+
+    /// The stick the Sticks page edits.
+    pub fn selected_stick(&self) -> Stick {
+        self.selected_stick
+    }
+
+    /// Counts the key-state reports the worker delivered, so a consumer can tell samples apart.
+    pub fn key_state_sequence(&self) -> u64 {
+        self.key_state_sequence
+    }
+
+    pub fn trigger_vibration_test(&self) -> bool {
+        self.trigger_vibration_test
+    }
+    pub fn is_demo(&self) -> bool {
+        self.demo_mode
+    }
+    pub(crate) fn set_demo_mode(&mut self) {
+        self.demo_mode = true;
+    }
+
+    fn stop_trigger_preview(&mut self) -> Vec<Command> {
+        if self.preview_output == (0, 0) {
+            return Vec::new();
+        }
+        self.preview_output = (0, 0);
+        vec![Command::Vibrate {
+            left: 0,
+            right: 0,
+            duration: Duration::ZERO,
+        }]
+    }
+
+    /// Whether the last completed save restored a backup rather than writing the user's edits.
+    pub fn last_save_was_restore(&self) -> bool {
+        self.last_save_was_restore
     }
 
     pub fn save_phase(&self) -> Option<(Bank, &SavePhase)> {
@@ -552,6 +777,9 @@ impl AppModel {
     }
 
     pub fn connection_label(&self) -> &'static str {
+        if self.demo_mode {
+            return "Demo controller — no hardware changes";
+        }
         connection_label_for_pid(self.device.as_ref().map(|d| d.pid))
     }
 
@@ -567,20 +795,10 @@ impl AppModel {
                 offset,
                 bytes,
             } => {
-                let start = usize::from(offset);
-                if let Some(existing) = self.images.get(&bank) {
-                    let end = start.saturating_add(bytes.len());
-                    if end <= existing.bytes().len() {
-                        let mut patched = existing.bytes().to_vec();
-                        patched[start..end].copy_from_slice(&bytes);
-                        if let Ok(updated) = Image::new(bank, patched) {
-                            self.images.insert(bank, updated);
-                        }
-                    }
-                } else if start == 0
-                    && let Ok(img) = Image::new(bank, bytes)
+                if let Some(updated) =
+                    Image::refreshed(self.images.get(&bank), bank, offset, &bytes)
                 {
-                    self.images.insert(bank, img);
+                    self.images.insert(bank, updated);
                 }
             }
             SessionEvent::Firmware { device, dongle } => {
@@ -611,6 +829,7 @@ impl AppModel {
                         self.selected_button = Some(newly_pressed);
                     }
                     self.key_state = Some(parsed);
+                    self.key_state_sequence = self.key_state_sequence.wrapping_add(1);
                 }
             }
             SessionEvent::Failed { what } => {
@@ -621,7 +840,7 @@ impl AppModel {
     }
 
     fn handle_save_progress(&mut self, bank: Bank, phase: SavePhase) -> Vec<Command> {
-        let batch_failed = self.save_batch.is_some_and(|b| b.failed);
+        let batch_failed = self.save_batch.as_ref().is_some_and(|b| b.failed);
         match &phase {
             SavePhase::BackingUp | SavePhase::Writing(_) | SavePhase::Checking => {
                 // A failed half of a combined save stays on screen while the other half runs.
@@ -632,9 +851,21 @@ impl AppModel {
                 Vec::new()
             }
             SavePhase::Saved => {
-                if let Some((saved_image, saved_entries)) = self.pending_saves.remove(&bank) {
-                    self.images.insert(bank, saved_image);
-                    self.staged.retain(|entry| !saved_entries.contains(entry));
+                if let Some(pending) = self.pending_saves.remove(&bank) {
+                    // The pad holds the written bytes now. A refresh that arrived during the
+                    // save (a change made on the pad) is kept outside the written range.
+                    // A save that changed nothing leaves the cached image as it is.
+                    let changed = pending.base.diff_range(&pending.image);
+                    let merged = match (&changed, self.images.get(&bank)) {
+                        (Some(range), Some(current)) => current
+                            .merged(&pending.image, range)
+                            .unwrap_or_else(|| pending.image.clone()),
+                        (Some(_), None) => pending.image.clone(),
+                        (None, Some(current)) => current.clone(),
+                        (None, None) => pending.image.clone(),
+                    };
+                    self.images.insert(bank, merged);
+                    self.staged.retain(|entry| !pending.entries.contains(entry));
                     if self.pending_saves.is_empty()
                         && let Some(batch) = self.save_batch.take()
                         && !batch.failed
@@ -642,12 +873,16 @@ impl AppModel {
                         self.save_error = None;
                         self.save_phase = Some((batch.label_bank, SavePhase::Saved));
                         self.last_saved_count = Some(batch.count);
+                        self.last_save_label = Some(batch.label.clone());
+                        self.last_save_was_restore = false;
                     }
                     Vec::new()
                 } else {
                     self.save_error = None;
                     self.save_phase = Some((bank, SavePhase::Saved));
                     self.last_saved_count = None;
+                    self.last_save_label = Some(bank_label(bank));
+                    self.last_save_was_restore = true;
                     self.pending_restores.remove(&bank);
                     self.staged.retain(|(sf, _)| match sf {
                         StagedField::Profile(b, _) => *b != bank,
@@ -765,9 +1000,16 @@ impl AppModel {
         if !validate_light_edit(field, value) {
             return;
         }
-        let matches_base = self
-            .light_profile()
-            .is_some_and(|lp| lp.get(field) == value);
+        let matches_base = match (field, value) {
+            // Compare raw byte 0 so selecting slot 0 when raw byte 0 > 3 actually stages a write.
+            (LightField::ActiveSlot, LightValue::Byte(slot)) => self
+                .images
+                .get(&Bank::Light)
+                .is_some_and(|img| img.bytes().first().copied() == Some(slot)),
+            _ => self
+                .light_profile()
+                .is_some_and(|lp| lp.get(field) == value),
+        };
         let key = StagedField::Light(field);
         if matches_base {
             self.remove_staged(key);
@@ -781,6 +1023,23 @@ impl AppModel {
         let active = self.active_bank;
 
         let profile_edits = self.profile_edits_for_save(active);
+        let light_edits = self.light_edits_for_save();
+        // Every bank the save would write must have a freshly loaded image. A bank that is
+        // still loading (or was never read) is refused: saving against a stale base would
+        // write the old bytes back over the pad.
+        let wanted: [Bank; 2] = [active, Bank::Light];
+        let missing = wanted.iter().any(|bank| {
+            let has_edits = if *bank == Bank::Light {
+                !light_edits.is_empty()
+            } else {
+                !profile_edits.is_empty()
+            };
+            has_edits && !self.images.contains_key(bank)
+        });
+        if missing {
+            return cmds;
+        }
+
         if !profile_edits.is_empty()
             && !self.is_bank_in_flight(active)
             && let Some(base) = self.images.get(&active).cloned()
@@ -795,22 +1054,51 @@ impl AppModel {
                     )
                 })
                 .collect();
-            self.pending_saves.insert(active, (image.clone(), snapshot));
+            self.pending_saves.insert(
+                active,
+                PendingSave {
+                    base: base.clone(),
+                    image: image.clone(),
+                    entries: snapshot,
+                },
+            );
             cmds.push(Command::Save { image, base });
         }
 
-        let light_edits = self.light_edits_for_save();
         if !light_edits.is_empty()
             && !self.is_bank_in_flight(Bank::Light)
             && let Some(base) = self.images.get(&Bank::Light).cloned()
         {
-            let image = LightProfile::apply(&base, &light_edits);
+            // Resume playback before writing Light bank so the firmware does not stay stuck on a
+            // paused animation frame when switching to Solid or editing colors.
+            if self.light_preview_paused {
+                self.light_preview_paused = false;
+                if self.connected() {
+                    cmds.push(Command::SetLightStatus { on: true, frame: 1 });
+                }
+            }
+            let mut applied_edits = light_edits.clone();
+            let has_slot_edit = applied_edits
+                .iter()
+                .any(|(f, _)| *f == LightField::ActiveSlot);
+            if !has_slot_edit && base.bytes().first().copied().is_some_and(|b| b > 3) {
+                // `LightProfile::get(ActiveSlot)` clamps > 3 to 0, so the UI edited slot 0;
+                // normalize byte 0 to 0 so the pad actually switches to slot 0.
+                applied_edits.push((LightField::ActiveSlot, LightValue::Byte(0)));
+            }
+            let image = LightProfile::apply(&base, &applied_edits);
             let snapshot: Vec<(StagedField, StagedValue)> = light_edits
                 .iter()
                 .map(|(f, v)| (StagedField::Light(*f), StagedValue::Light(*v)))
                 .collect();
-            self.pending_saves
-                .insert(Bank::Light, (image.clone(), snapshot));
+            self.pending_saves.insert(
+                Bank::Light,
+                PendingSave {
+                    base: base.clone(),
+                    image: image.clone(),
+                    entries: snapshot,
+                },
+            );
             cmds.push(Command::Save { image, base });
         }
 
@@ -831,10 +1119,11 @@ impl AppModel {
             let count = banks
                 .iter()
                 .filter_map(|b| self.pending_saves.get(b))
-                .map(|(_, entries)| entries.len())
+                .map(|pending| pending.entries.len())
                 .sum();
             self.save_batch = Some(SaveBatch {
                 label_bank,
+                label: save_target_name(&banks),
                 count,
                 failed: false,
             });
@@ -921,7 +1210,7 @@ impl AppModel {
             for motion in MotionKind::ALL {
                 self.reset_field_if_diff(bank, FieldId::MotionActivation(motion), Value::Byte(0));
                 self.reset_field_if_diff(bank, FieldId::MotionOrientation(motion), Value::Byte(0));
-                self.reset_field_if_diff(bank, FieldId::MotionKey(motion), Value::Key(KEY_NC));
+                self.reset_field_if_diff(bank, FieldId::MotionKey(motion), Value::Key(KeyCode::NC));
                 let kind = match motion {
                     MotionKind::Aim => OUTPUT_LEFT_STICK,
                     MotionKind::Tilt => OUTPUT_RIGHT_STICK,
@@ -1014,6 +1303,11 @@ impl AppModel {
     }
 }
 
+/// Scales a profile motor percentage (`0..=100`) to the wire PWM range (`0..=255`) used by op 32.
+fn motor_pct_to_wire(pct: u8) -> u8 {
+    ((u16::from(pct.min(100)) * 255 + 50) / 100) as u8
+}
+
 fn slot_one() -> Slot {
     Slot::new(1).expect("slot 1 is valid")
 }
@@ -1021,13 +1315,26 @@ fn slot_one() -> Slot {
 pub const DISCONNECTED_DURING_SAVE: &str = "The controller disconnected during the save";
 
 /// The banks one Save wrote, reported to the user as a single save.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct SaveBatch {
     /// The bank the button names when done: the active profile, or Light for a light-only save.
     label_bank: Bank,
+    /// The label the button names when done: the banks the save wrote.
+    label: String,
     /// Staged changes across every bank of the save.
     count: usize,
     failed: bool,
+}
+
+/// One Save in flight: the base it was built on, the image it writes, and the edits it covers.
+#[derive(Clone, Debug)]
+struct PendingSave {
+    /// The image the pad held when the save was built.
+    base: Image,
+    /// The image the save writes.
+    image: Image,
+    /// The staged entries this save covers.
+    entries: Vec<(StagedField, StagedValue)>,
 }
 
 pub fn bank_label(bank: Bank) -> String {
@@ -1035,6 +1342,43 @@ pub fn bank_label(bank: Bank) -> String {
         Bank::Profile(slot) => format!("Profile {}", slot.get()),
         Bank::Shift => "Shift".to_owned(),
         Bank::Light => "Light".to_owned(),
+    }
+}
+
+/// The user-facing name of the banks one Save writes: "Profile 1", "Lights" or
+/// "Profile 1 and Lights".
+pub fn save_target_name(banks: &[Bank]) -> String {
+    match banks {
+        [] => "the controller".to_owned(),
+        [Bank::Light] => "Lights".to_owned(),
+        [bank] => bank_label(*bank),
+        [first, Bank::Light, ..] => format!("{} and Lights", bank_label(*first)),
+        [Bank::Light, second, ..] => format!("Lights and {}", bank_label(*second)),
+        [first, second, ..] => format!("{} and {}", bank_label(*first), bank_label(*second)),
+    }
+}
+
+/// Where the staged edits that a Save would not write now sit: "on Profile 2".
+fn elsewhere_where(counts: &[(Bank, usize)]) -> String {
+    let names: Vec<String> = counts
+        .iter()
+        .map(|(bank, count)| match count {
+            1 => bank_label(*bank),
+            n => format!("{} ({n})", bank_label(*bank)),
+        })
+        .collect();
+    match names.len() {
+        0 => String::new(),
+        1 => format!("on {}", names[0]),
+        _ => format!("on {}", names.join(", ")),
+    }
+}
+
+/// "1 change" or "N changes".
+fn changes_text(count: usize) -> String {
+    match count {
+        1 => "1 change".to_owned(),
+        n => format!("{n} changes"),
     }
 }
 

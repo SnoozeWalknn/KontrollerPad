@@ -15,6 +15,7 @@ use gamesir_proto::profile::{
 use crate::model::{AppModel, Page, StagedField, StagedValue, UiMsg};
 use crate::pages;
 use crate::theme;
+use crate::theme::srgb_premultiplied;
 
 const HEADER_HEIGHT: f32 = 60.0;
 const FOOTER_HEIGHT: f32 = 64.0;
@@ -56,8 +57,11 @@ pub fn show_with(
 }
 
 /// The tray note after a save: which changes were written, and that nothing else was.
-fn saved_note(count: Option<usize>) -> String {
+fn saved_note(count: Option<usize>, was_restore: bool) -> String {
     const REST: &str = "Everything else on the controller is as it was.";
+    if was_restore {
+        return format!("The backup was restored to the controller. {REST}");
+    }
     match count {
         Some(1) => format!("Only your 1 change was written. {REST}"),
         Some(n) => format!("Only your {n} changes were written. {REST}"),
@@ -142,14 +146,14 @@ fn show_header(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                     let max_w = (ui.available_width() - 360.0).max(80.0);
                     ui.scope(|ui| {
                         ui.set_max_width(max_w);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(err)
-                                    .font(theme::plex(14.0))
-                                    .color(theme::SIGNAL),
-                            )
-                            .truncate(),
-                        );
+                        let label = egui::Label::new(
+                            RichText::new(err)
+                                .font(theme::plex(14.0))
+                                .color(theme::SIGNAL),
+                        )
+                        .truncate();
+                        // The header clips the message; the full text stays reachable here.
+                        ui.add(label).on_hover_text(err);
                     });
                 }
 
@@ -272,6 +276,8 @@ fn show_banners(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
 
 fn show_footer(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
     let staged_count = model.staged_count_for_save();
+    let elsewhere_total: usize = model.staged_elsewhere().iter().map(|(_, c)| *c).sum();
+    let has_changes = staged_count > 0 || elsewhere_total > 0;
     let is_saving = model.is_saving();
     let is_saved = matches!(model.save_phase(), Some((_, SavePhase::Saved)));
 
@@ -307,11 +313,9 @@ fn show_footer(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
 
-                    // Staged change count
-                    let (count_text, count_color) = if staged_count == 1 {
-                        ("1 change".to_owned(), theme::SIGNAL)
-                    } else if staged_count > 1 {
-                        (format!("{staged_count} changes"), theme::SIGNAL)
+                    // Staged change count, naming the banks the edits sit on.
+                    let (count_text, count_color) = if has_changes {
+                        (model.staged_summary(), theme::SIGNAL)
                     } else if is_saved {
                         ("Saved".to_owned(), theme::OK)
                     } else {
@@ -360,12 +364,15 @@ fn show_footer(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                             )
                             .truncate(),
                         );
-                    } else if staged_count == 0 && is_saved {
+                    } else if staged_count == 0 && elsewhere_total == 0 && is_saved {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(saved_note(model.last_saved_count()))
-                                    .font(theme::plex(14.0))
-                                    .color(theme::DIM),
+                                RichText::new(saved_note(
+                                    model.last_saved_count(),
+                                    model.last_save_was_restore(),
+                                ))
+                                .font(theme::plex(14.0))
+                                .color(theme::DIM),
                             )
                             .truncate(),
                         );
@@ -416,12 +423,16 @@ fn show_footer(ctx: &egui::Context, model: &AppModel, msgs: &mut Vec<UiMsg>) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
 
-                    let can_save = staged_count > 0 && model.connected() && !is_saving;
+                    // Save is offered only when every bank it would write has a freshly
+                    // loaded image; otherwise the save would be based on a stale image.
+                    let can_save = model.save_ready() && model.connected() && !is_saving;
                     if save_action_button(ui, model, can_save).clicked() && can_save {
                         msgs.push(UiMsg::Save);
                     }
 
-                    let can_revert = staged_count > 0 && !is_saving;
+                    // Revert only touches the staged edits, but it is meaningless without a
+                    // controller: the staged edits would have to be re-entered anyway.
+                    let can_revert = has_changes && model.connected() && !is_saving;
                     if ghost_button(ui, "Revert", can_revert).clicked() && can_revert {
                         msgs.push(UiMsg::Revert);
                     }
@@ -643,18 +654,6 @@ pub fn paint_ambient_glow(ui: &Ui, stage_rect: Rect, rgb: [u8; 3]) {
     ui.painter()
         .with_clip_rect(stage_rect)
         .add(Shape::mesh(mesh));
-}
-
-/// Premultiplies `rgb` by `alpha` directly in sRGB space so GPU `ONE / ONE_MINUS_SRC_ALPHA`
-/// blending matches CSS `color-mix(in srgb, var(--light) 26%, transparent)`.
-fn srgb_premultiplied(rgb: [u8; 3], alpha: f32) -> Color32 {
-    let a = alpha.clamp(0.0, 1.0);
-    Color32::from_rgba_premultiplied(
-        (f32::from(rgb[0]) * a).round() as u8,
-        (f32::from(rgb[1]) * a).round() as u8,
-        (f32::from(rgb[2]) * a).round() as u8,
-        (255.0 * a).round() as u8,
-    )
 }
 
 fn show_profile_segmented(ui: &mut Ui, active_bank: Bank, enabled: bool, msgs: &mut Vec<UiMsg>) {

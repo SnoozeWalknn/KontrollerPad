@@ -4,11 +4,6 @@ use egui::accesskit::{Action, ActionData, ActionRequest, Role};
 use egui::{Pos2, Rect, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use kontrollerpad::model::{AppModel, Page, UiMsg};
-use kontrollerpad::pad_art::{self, Part};
-use kontrollerpad::pages;
-use kontrollerpad::shell;
-use kontrollerpad::theme;
 use gamesir_hid::{DeviceEvent, PadInfo};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::commands::Paddle;
@@ -16,6 +11,11 @@ use gamesir_proto::consts::{PROFILE_LEN, REPORT_LEN, REPORT_STATE};
 use gamesir_proto::profile::{Button, KeyCode, MAX_STEPS, Macro, MacroStep};
 use gamesir_proto::profile::{FieldId, Value};
 use gamesir_proto::session::SessionEvent;
+use kontrollerpad::model::{AppModel, Page, UiMsg};
+use kontrollerpad::pad_art::{self, Part};
+use kontrollerpad::pages;
+use kontrollerpad::shell;
+use kontrollerpad::theme;
 
 fn key_report(l4: bool) -> Vec<u8> {
     let mut r = vec![0u8; REPORT_LEN];
@@ -204,8 +204,8 @@ fn dpad_click_picks_quadrant() {
 
 #[test]
 fn full_deflection_reaches_ring_and_is_not_dim() {
-    use kontrollerpad::pages::sticks;
     use gamesir_proto::profile::Deadzone;
+    use kontrollerpad::pages::sticks;
     let dz = Deadzone {
         begin: 14,
         end: 100,

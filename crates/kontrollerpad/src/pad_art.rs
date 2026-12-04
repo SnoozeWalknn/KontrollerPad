@@ -13,7 +13,7 @@ use egui::{
     epaint::{PathShape, Vertex},
 };
 use gamesir_proto::key_state::KeyState;
-use gamesir_proto::profile::Button;
+use gamesir_proto::profile::{Button, Stick};
 use lyon_tessellation::geom::point;
 use lyon_tessellation::path::{Path as LyonPath, iterator::PathIterator};
 use lyon_tessellation::{
@@ -24,6 +24,7 @@ use usvg::tiny_skia_path::{PathSegment, Transform};
 
 use crate::model::{AppModel, Page};
 use crate::theme;
+use crate::theme::srgb_premultiplied;
 
 const C2_SVG: &[u8] = include_bytes!("../assets/c2.svg");
 
@@ -323,7 +324,10 @@ impl PadVisual {
 
         let selected = match model.current_page() {
             Page::Buttons => model.selected_button().and_then(Part::from_button),
-            Page::Sticks => Some(Part::Ls),
+            Page::Sticks => Some(match model.selected_stick() {
+                Stick::Left => Part::Ls,
+                Stick::Right => Part::Rs,
+            }),
             _ => None,
         };
 
@@ -1125,16 +1129,6 @@ fn shell_fill_color(light: Color32, grips_on: bool) -> Color32 {
         (deck[1] * 0.85 + l[1] * 0.04).round().clamp(0.0, 255.0) as u8,
         (deck[2] * 0.85 + l[2] * 0.04).round().clamp(0.0, 255.0) as u8,
         (255.0 * 0.89_f32).round() as u8,
-    )
-}
-
-fn srgb_premultiplied(rgb: [u8; 3], alpha: f32) -> Color32 {
-    let a = alpha.clamp(0.0, 1.0);
-    Color32::from_rgba_premultiplied(
-        (f32::from(rgb[0]) * a).round() as u8,
-        (f32::from(rgb[1]) * a).round() as u8,
-        (f32::from(rgb[2]) * a).round() as u8,
-        (255.0 * a).round() as u8,
     )
 }
 

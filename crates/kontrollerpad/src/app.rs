@@ -17,8 +17,12 @@ use crate::shell;
 
 /// How often a frame is requested while a worker is attached.
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How often LT/RT live vibration preview refreshes while enabled.
+const VIBRATION_PREVIEW_INTERVAL: Duration = Duration::from_millis(25);
 /// How often the [`Watcher`] rescans for controllers.
 pub const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(1000);
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const STABLE_CONNECTION: Duration = Duration::from_secs(10);
 
 /// Opens a worker for a controller the [`Watcher`] found, recording the connection in the model.
 pub type Opener = Box<dyn FnMut(&PadInfo, &mut AppModel) -> Result<DeviceHandle, HidError>>;
@@ -27,6 +31,8 @@ struct Hotplug {
     watcher: Watcher,
     open: Opener,
     next_poll: Instant,
+    retry_delay: Duration,
+    opened_at: Option<Instant>,
 }
 
 pub struct App {
@@ -35,6 +41,7 @@ pub struct App {
     hotplug: Option<Hotplug>,
     demo_backups: Option<demo::DemoBackups>,
     focused: bool,
+    next_vibration_preview: Instant,
 }
 
 impl App {
@@ -46,6 +53,7 @@ impl App {
             hotplug: None,
             demo_backups: None,
             focused: true,
+            next_vibration_preview: Instant::now(),
         }
     }
 
@@ -53,6 +61,7 @@ impl App {
     /// [`App::shutdown`] removes.
     pub fn demo() -> App {
         let mut model = AppModel::default();
+        model.set_demo_mode();
         model.on_connect(demo::demo_pad_info());
         let backups = demo::DemoBackups::new();
         model.set_backup_dir(backups.dir().clone());
@@ -73,6 +82,8 @@ impl App {
             watcher,
             open,
             next_poll: Instant::now(),
+            retry_delay: HOTPLUG_POLL_INTERVAL,
+            opened_at: None,
         });
         app.poll_hotplug();
         app
@@ -101,6 +112,10 @@ impl App {
         }
 
         self.drain_device_events();
+        if self.model.trigger_vibration_test() && Instant::now() >= self.next_vibration_preview {
+            self.next_vibration_preview = Instant::now() + VIBRATION_PREVIEW_INTERVAL;
+            self.send_ui(UiMsg::VibrationPreviewTick);
+        }
         if self
             .hotplug
             .as_ref()
@@ -114,7 +129,12 @@ impl App {
         }
 
         if self.handle.is_some() {
-            ctx.request_repaint_after(WORKER_POLL_INTERVAL);
+            let interval = if self.model.trigger_vibration_test() {
+                VIBRATION_PREVIEW_INTERVAL
+            } else {
+                WORKER_POLL_INTERVAL
+            };
+            ctx.request_repaint_after(interval);
         } else if self.hotplug.is_some() {
             ctx.request_repaint_after(HOTPLUG_POLL_INTERVAL);
         }
@@ -144,6 +164,13 @@ impl App {
         // A worker that died this frame is noticed before trying to reopen.
         self.drain_device_events();
         if self.handle.is_some() {
+            if let Some(hotplug) = &mut self.hotplug
+                && hotplug
+                    .opened_at
+                    .is_some_and(|at| at.elapsed() >= STABLE_CONNECTION)
+            {
+                hotplug.retry_delay = HOTPLUG_POLL_INTERVAL;
+            }
             return;
         }
         let Some(hotplug) = &mut self.hotplug else {
@@ -154,6 +181,8 @@ impl App {
         for info in &present {
             match (hotplug.open)(info, &mut self.model) {
                 Ok(handle) => {
+                    let _ = handle.tx.send(Command::SetFocused(self.focused));
+                    hotplug.opened_at = Some(Instant::now());
                     self.handle = Some(handle);
                     error = None;
                     break;
@@ -161,13 +190,20 @@ impl App {
                 Err(err) => error = Some(err.to_string()),
             }
         }
+        if present.is_empty() {
+            hotplug.retry_delay = HOTPLUG_POLL_INTERVAL;
+            hotplug.opened_at = None;
+        } else {
+            hotplug.next_poll = Instant::now() + hotplug.retry_delay;
+            hotplug.retry_delay = (hotplug.retry_delay * 2).min(MAX_RECONNECT_DELAY);
+        }
         self.model.set_connect_error(error);
     }
 
     /// Stops the worker and removes the demo's temp backups.
     pub fn shutdown(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.tx.send(Command::Shutdown);
+        if let Some(mut handle) = self.handle.take() {
+            handle.shutdown_and_join();
         }
         self.demo_backups = None;
     }

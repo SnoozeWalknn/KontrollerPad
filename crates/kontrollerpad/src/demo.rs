@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gamesir_hid::{BackupDir, DeviceHandle, HidError, PadInfo, Transport};
 use gamesir_proto::bank::{Bank, Slot};
@@ -34,7 +34,7 @@ pub fn demo_pad_info() -> PadInfo {
     }
 }
 
-/// A fresh per-run backup directory for `--demo`: `<tmp>/kontrollerpad-demo-backups-<pid>-<seq>/session`,
+/// A fresh per-run backup directory for `--demo`: `<tmp>/kontrollerpad-demo-backups-<pid>-<seq>/<unix-ts>`,
 /// so the Settings page lists it like a real `<device>/<unix-ts>` directory. Dropping it removes
 /// the whole `kontrollerpad-demo-backups-*` directory.
 #[derive(Debug)]
@@ -47,9 +47,15 @@ impl DemoBackups {
     pub fn new() -> DemoBackups {
         static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = DEMO_SEQ.fetch_add(1, Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("kontrollerpad-demo-backups-{}-{seq}", std::process::id()));
-        let dir = BackupDir::at(root.join("session"));
+        let root = std::env::temp_dir().join(format!(
+            "kontrollerpad-demo-backups-{}-{seq}",
+            std::process::id()
+        ));
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let dir = BackupDir::at(root.join(stamp.to_string()));
         DemoBackups { root, dir }
     }
 

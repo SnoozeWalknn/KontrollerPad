@@ -423,6 +423,34 @@ fn vibrate_stops_after_duration() {
 }
 
 #[test]
+fn vibrate_zero_cancels_pending_stop_and_duration_starts_at_transmit() {
+    let c = clock();
+    let mut s = unfocused(c.at(0));
+    let vibrate = |left, right, ms| Request::Vibrate {
+        left,
+        right,
+        duration: Duration::from_millis(ms),
+    };
+    // Requested at t=0, transmitted at t=50: stop must happen at t=50+150=200, not t=150.
+    s.request(vibrate(200, 100, 150), c.at(0));
+    assert_eq!(s.poll_transmit(c.at(50)), Some(commands::vibrate(200, 100)));
+    assert_eq!(s.poll_transmit(c.at(199)), None);
+    assert_eq!(s.poll_transmit(c.at(200)), Some(commands::vibrate(0, 0)));
+
+    // Explicit zero stop cancels any pending timer and schedules no redundant stop later.
+    s.request(vibrate(255, 255, 500), c.at(300));
+    assert_eq!(
+        s.poll_transmit(c.at(300)),
+        Some(commands::vibrate(255, 255))
+    );
+    s.request(vibrate(0, 0, 0), c.at(400));
+    assert_eq!(s.poll_transmit(c.at(400)), Some(commands::vibrate(0, 0)));
+    for ms in (410..=2000).step_by(50) {
+        assert_eq!(s.poll_transmit(c.at(ms)), None);
+    }
+}
+
+#[test]
 fn light_and_macro_record_need_no_ack() {
     let c = clock();
     let mut s = unfocused(c.at(0));

@@ -29,7 +29,11 @@ fn main() -> ExitCode {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("KontrollerPad")
+            .with_title(if demo_mode {
+                "KontrollerPad — Demo"
+            } else {
+                "KontrollerPad"
+            })
             .with_app_id("kontrollerpad")
             .with_inner_size([WINDOW_WIDTH, WINDOW_HEIGHT])
             .with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT]),

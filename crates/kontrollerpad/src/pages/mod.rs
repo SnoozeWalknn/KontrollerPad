@@ -155,10 +155,31 @@ pub(crate) fn pct_slider(
     range: RangeInclusive<u8>,
     edited: bool,
 ) -> Option<u8> {
+    value_slider(ui, label, value, range, edited, true)
+}
+
+pub(crate) fn scalar_slider(
+    ui: &mut Ui,
+    label: &str,
+    value: u8,
+    range: RangeInclusive<u8>,
+    edited: bool,
+) -> Option<u8> {
+    value_slider(ui, label, value, range, edited, false)
+}
+
+fn value_slider(
+    ui: &mut Ui,
+    label: &str,
+    value: u8,
+    range: RangeInclusive<u8>,
+    edited: bool,
+    percent: bool,
+) -> Option<u8> {
     ui.add_space(16.0);
     let width = ui.available_width();
     let (row, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
-    let text = RichText::new(format!("{value}%"))
+    let text = RichText::new(format!("{value}{}", if percent { "%" } else { "" }))
         .font(theme::chakra(16.0))
         .color(if edited { theme::SIGNAL } else { theme::INK });
     let galley = egui::WidgetText::from(text.clone()).into_galley(
@@ -179,12 +200,22 @@ pub(crate) fn pct_slider(
     ui.add_space(9.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click_and_drag());
     let (lo, hi) = (*range.start(), *range.end());
+    let offset = if percent { 0.0 } else { f32::from(lo) };
+    let scale = if percent {
+        100.0
+    } else {
+        f32::from(hi.saturating_sub(lo)).max(1.0)
+    };
     let mut next = None;
     if let Some(pos) = response.interact_pointer_pos()
         && (response.dragged() || response.clicked())
     {
         let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        next = Some((t * 100.0).round().clamp(f32::from(lo), f32::from(hi)) as u8);
+        next = Some(
+            (offset + t * scale)
+                .round()
+                .clamp(f32::from(lo), f32::from(hi)) as u8,
+        );
     }
     let requested: Option<f64> = ui.input(|i| {
         i.accesskit_action_requests(response.id, Action::SetValue)
@@ -203,7 +234,8 @@ pub(crate) fn pct_slider(
         node.set_max_numeric_value(f64::from(hi));
         node.add_action(Action::SetValue);
     });
-    paint_track(ui, rect, next.unwrap_or(value));
+    let position = ((f32::from(next.unwrap_or(value)) - offset) / scale).clamp(0.0, 1.0);
+    paint_track(ui, rect, (position * 100.0).round() as u8);
     next.filter(|&v| v != value)
 }
 

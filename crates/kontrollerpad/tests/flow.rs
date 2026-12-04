@@ -8,16 +8,16 @@ use egui::Vec2;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use kontrollerpad::app::App;
-use kontrollerpad::demo;
-use kontrollerpad::model::{AppModel, UiMsg};
-use kontrollerpad::theme;
 use gamesir_hid::{Command, DeviceEvent, DeviceHandle, HidError, PadInfo, SavePhase, Watcher};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::consts::PROFILE_LEN;
 use gamesir_proto::fake_pad::FakePad;
 use gamesir_proto::profile::{Button, FieldId};
 use gamesir_proto::session::SessionEvent;
+use kontrollerpad::app::App;
+use kontrollerpad::demo;
+use kontrollerpad::model::{AppModel, UiMsg};
+use kontrollerpad::theme;
 
 struct State {
     installed: bool,
@@ -228,13 +228,39 @@ fn hotplug_reconnects_without_switching_profile() {
     let dir = backups.dir().clone();
     let opens = Arc::new(Mutex::new(0));
     let open_count = opens.clone();
+    let commands: Arc<Mutex<Vec<Command>>> = Arc::default();
+    let cmd_log = commands.clone();
     let app = App::with_hotplug(
         AppModel::default(),
         watcher,
         Box::new(move |info: &PadInfo, model: &mut AppModel| {
             *open_count.lock().unwrap() += 1;
             model.on_connect(info.clone());
-            Ok(demo::spawn_shared(dir.clone()).0)
+            let inner = demo::spawn_shared(dir.clone()).0;
+            let (proxy_tx, proxy_rx) = mpsc::channel::<Command>();
+            let log = cmd_log.clone();
+            let inner_tx = inner.tx.clone();
+            std::thread::spawn(move || {
+                while let Ok(cmd) = proxy_rx.recv() {
+                    log.lock().unwrap().push(cmd.clone());
+                    let stop = matches!(cmd, Command::Shutdown);
+                    let _ = inner_tx.send(cmd);
+                    if stop {
+                        break;
+                    }
+                }
+            });
+            // Keep inner alive via a forwarding event thread so drop joins cleanly.
+            let (ev_tx, ev_rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                while let Ok(ev) = inner.rx.recv() {
+                    if ev_tx.send(ev).is_err() {
+                        break;
+                    }
+                }
+                drop(inner);
+            });
+            Ok(DeviceHandle::detached(proxy_tx, ev_rx))
         }),
     );
     let mut h = harness(app);
@@ -245,6 +271,14 @@ fn hotplug_reconnects_without_switching_profile() {
     h.state_mut().app.poll_hotplug();
     h.run_steps(2);
     h.get_by_label("Controller disconnected");
+    assert!(
+        h.state()
+            .app
+            .model()
+            .image(Bank::Profile(Slot::new(1).unwrap()))
+            .is_none(),
+        "disconnect clears stale cached images so reconnect must perform a fresh load"
+    );
 
     present.lock().unwrap().push(info);
     h.state_mut().app.poll_hotplug();
@@ -257,6 +291,51 @@ fn hotplug_reconnects_without_switching_profile() {
         h.state().app.model().active_bank(),
         Bank::Profile(Slot::new(1).unwrap())
     );
+    let sent = commands.lock().unwrap();
+    assert!(
+        !sent.iter().any(|c| matches!(c, Command::Switch(_))),
+        "connect/reconnect must never send an unsolicited Switch command: {sent:?}"
+    );
+}
+
+#[test]
+fn disconnect_event_and_closed_channel_deliver_disconnected_once() {
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let (cmd_tx, _cmd_rx) = mpsc::channel();
+    let mut model = AppModel::default();
+    let info = demo::demo_pad_info();
+    model.on_connect(info);
+    let bank = Bank::Profile(Slot::new(1).unwrap());
+    model.on_device(DeviceEvent::Session(SessionEvent::ImageLoaded {
+        bank,
+        bytes: vec![0u8; PROFILE_LEN],
+    }));
+    model.on_ui(UiMsg::Edit(
+        FieldId::KeyTurbo(Button::A),
+        gamesir_proto::profile::Value::Turbo(10),
+    ));
+    assert_eq!(model.on_ui(UiMsg::Save).len(), 1);
+
+    // Worker emits a concrete save failure, then Disconnected, then drops the event channel.
+    ev_tx
+        .send(DeviceEvent::SaveProgress {
+            bank,
+            phase: SavePhase::Failed("hidraw write failed".into()),
+        })
+        .unwrap();
+    ev_tx.send(DeviceEvent::Disconnected).unwrap();
+    drop(ev_tx);
+
+    let mut h = harness(App::new(model, Some(DeviceHandle::detached(cmd_tx, ev_rx))));
+    h.run_steps(2);
+    let m = h.state().app.model();
+    assert!(!m.connected());
+    assert_eq!(
+        m.save_error(),
+        Some("hidraw write failed"),
+        "a single disconnect delivery preserves the worker's specific failure reason"
+    );
+    assert_eq!(m.staged().len(), 1);
 }
 
 /// A watcher over a shared, editable list of present pads.
@@ -345,10 +424,7 @@ fn unplug_after(queued: SavePhase) -> App {
     let present = Arc::new(Mutex::new(vec![info.clone()]));
     let (event_tx, event_rx) = mpsc::channel();
     let (cmd_tx, _cmd_rx) = mpsc::channel();
-    let handle = Mutex::new(Some(DeviceHandle {
-        tx: cmd_tx,
-        rx: event_rx,
-    }));
+    let handle = Mutex::new(Some(DeviceHandle::detached(cmd_tx, event_rx)));
     let mut app = App::with_hotplug(
         AppModel::default(),
         shared_watcher(&present),

@@ -137,7 +137,8 @@ struct Job {
 pub struct Session {
     jobs: VecDeque<Job>,
     /// Unacked reports (the JS `writeImmediately`), sent ahead of the queue.
-    immediate: VecDeque<OutReport>,
+    /// A nonzero vibration report carries the stop delay to arm when it is transmitted.
+    immediate: VecDeque<(OutReport, Option<Duration>)>,
     events: VecDeque<SessionEvent>,
     focused: bool,
     /// Fixed 1 s phase from the first instant the session sees, like `setInterval`.
@@ -169,7 +170,7 @@ impl Session {
     /// reads of banks 1–4, Shift and Light, the firmware version, then the active profile.
     pub fn connect(&mut self, now: Instant) {
         self.tick(now);
-        self.immediate.push_back(commands::heartbeat(0));
+        self.immediate.push_back((commands::heartbeat(0), None));
         for id in [1, 2, 3, 4, 5, 32] {
             let bank = Bank::from_id(id).expect("connect bank id");
             self.push(Goal::Load(bank), commands::read_image(bank));
@@ -204,21 +205,26 @@ impl Session {
                 right,
                 duration,
             } => {
-                self.immediate.push_back(commands::vibrate(left, right));
-                let after = if duration.is_zero() {
-                    DEFAULT_VIBRATION
+                if left == 0 && right == 0 {
+                    self.stop_vibration = None;
+                    self.immediate.push_back((commands::vibrate(0, 0), None));
                 } else {
-                    duration
-                };
-                self.stop_vibration = Some(now + after);
+                    let after = if duration.is_zero() {
+                        DEFAULT_VIBRATION
+                    } else {
+                        duration
+                    };
+                    self.immediate
+                        .push_back((commands::vibrate(left, right), Some(after)));
+                }
             }
             Request::SetLightStatus { on, frame } => {
                 self.immediate
-                    .push_back(commands::set_light_status(on, frame));
+                    .push_back((commands::set_light_status(on, frame), None));
             }
             Request::SetMacroRecord { paddle, on } => {
                 self.immediate
-                    .push_back(commands::set_macro_record(paddle, on as u8));
+                    .push_back((commands::set_macro_record(paddle, on as u8), None));
             }
             Request::SetFocused(focused) => self.focused = focused,
             Request::Reread(bank) => self.push(Goal::Load(bank), commands::read_image(bank)),
@@ -228,7 +234,10 @@ impl Session {
     /// The next report to write, if one is due at `now`.
     pub fn poll_transmit(&mut self, now: Instant) -> Option<OutReport> {
         self.tick(now);
-        if let Some(report) = self.immediate.pop_front() {
+        if let Some((report, stop_after)) = self.immediate.pop_front() {
+            if let Some(after) = stop_after {
+                self.stop_vibration = Some(now + after);
+            }
             return Some(report);
         }
         if self.heartbeat_due(now) {
@@ -290,7 +299,7 @@ impl Session {
         self.next_heartbeat.get_or_insert(now + HEARTBEAT_EVERY);
         if self.stop_vibration.is_some_and(|at| now >= at) {
             self.stop_vibration = None;
-            self.immediate.push_back(commands::vibrate(0, 0));
+            self.immediate.push_back((commands::vibrate(0, 0), None));
         }
     }
 

@@ -795,7 +795,6 @@ fn run_scratch_test<T: Transport + 'static>(
     }
 
     let _ = handle.tx.send(Command::Shutdown);
-    drop(handle.tx);
     let shutdown_deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < shutdown_deadline {
         let rem = shutdown_deadline.saturating_duration_since(Instant::now());

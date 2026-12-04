@@ -54,6 +54,16 @@ pub fn plex(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
+pub(crate) fn srgb_premultiplied(rgb: [u8; 3], alpha: f32) -> Color32 {
+    let a = alpha.clamp(0.0, 1.0);
+    Color32::from_rgba_premultiplied(
+        (f32::from(rgb[0]) * a).round() as u8,
+        (f32::from(rgb[1]) * a).round() as u8,
+        (f32::from(rgb[2]) * a).round() as u8,
+        (255.0 * a).round() as u8,
+    )
+}
+
 /// Installs the embedded OFL fonts, dark [`Visuals`], typography scale, and spacing tokens.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();

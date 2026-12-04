@@ -1,15 +1,16 @@
 //! Triggers page: live travel, trigger range and output.
 
 use egui::{CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
-use gamesir_proto::profile::{Analog, Button, FieldId, HairTrigger, KeyCode, Trigger, Value};
+use gamesir_proto::profile::{Analog, Button, FieldId, KeyCode, Trigger, Value};
 
+use super::buttons::key_picker;
+use super::sticks::curve_editor;
 use super::{
     heading, is_staged, local, para, pct_slider, section_label, segmented, set_local, switch,
 };
 use crate::model::{AppModel, UiMsg};
 use crate::theme;
 
-const NOTHING: KeyCode = KeyCode(255);
 const LT: KeyCode = KeyCode(19);
 const RT: KeyCode = KeyCode(20);
 
@@ -73,11 +74,35 @@ fn body(ui: &mut Ui, model: &AppModel, trigger: Trigger, msgs: &mut Vec<UiMsg>) 
     ) {
         next.end = v;
     }
+    if let Some(value) = pct_slider(
+        ui,
+        "Minimum output",
+        dz.anti_begin,
+        0..=dz.anti_end.saturating_sub(1).min(100),
+        edited,
+    ) {
+        next.anti_begin = value;
+    }
+    if let Some(value) = pct_slider(
+        ui,
+        "Maximum output",
+        dz.anti_end,
+        dz.anti_begin.saturating_add(1).min(100)..=100,
+        edited,
+    ) {
+        next.anti_end = value;
+    }
     if next != dz {
         msgs.push(UiMsg::Edit(
             FieldId::Deadzone(analog),
             Value::Deadzone(next),
         ));
+    }
+    section_label(ui, "Response curve");
+    if let Some(Value::Curve(curve)) = model.effective_value(bank, FieldId::Curve(analog))
+        && let Some(next) = curve_editor(ui, "trigger", &curve, &dz)
+    {
+        msgs.push(UiMsg::Edit(FieldId::Curve(analog), Value::Curve(next)));
     }
 
     section_label(ui, "Output");
@@ -91,7 +116,7 @@ fn body(ui: &mut Ui, model: &AppModel, trigger: Trigger, msgs: &mut Vec<UiMsg>) 
         _ => Vec::new(),
     };
     let current = keys.first().copied().unwrap_or(own);
-    let options = [("LT", LT), ("RT", RT), ("Nothing", NOTHING)];
+    let options = [("LT", LT), ("RT", RT), ("Nothing", KeyCode::NC)];
     let names: Vec<&str> = options.iter().map(|(n, _)| *n).collect();
     let at = options.iter().position(|(_, c)| *c == current);
     if let Some(i) = segmented(ui, "trigger.output", &names, at) {
@@ -99,18 +124,54 @@ fn body(ui: &mut Ui, model: &AppModel, trigger: Trigger, msgs: &mut Vec<UiMsg>) 
         let map = if code == own { Vec::new() } else { vec![code] };
         msgs.push(UiMsg::Edit(FieldId::KeyMap(button), Value::KeyMap(map)));
     }
+    ui.label("Other output");
+    if let Some(code) = key_picker(ui, "trigger.key", current) {
+        let map = if code == own { Vec::new() } else { vec![code] };
+        msgs.push(UiMsg::Edit(FieldId::KeyMap(button), Value::KeyMap(map)));
+    }
     ui.add_space(14.0);
     if let Some(Value::HairTrigger(hair)) =
         model.effective_value(bank, FieldId::HairTrigger(trigger))
-        && switch(ui, "Hair trigger", hair.enabled)
     {
-        msgs.push(UiMsg::Edit(
-            FieldId::HairTrigger(trigger),
-            Value::HairTrigger(HairTrigger {
-                enabled: !hair.enabled,
-                ..hair
-            }),
-        ));
+        let mut next = hair;
+        if switch(ui, "Hair trigger", hair.enabled) {
+            next.enabled = !hair.enabled;
+        }
+        if next.enabled {
+            let at = match hair.mode {
+                1 => Some(0),
+                2 => Some(1),
+                _ => None,
+            };
+            if let Some(i) = segmented(ui, "trigger.mode", &["Adaptive", "Fixed"], at) {
+                next.mode = i as u8 + 1;
+            }
+            let edited = is_staged(model, FieldId::HairTrigger(trigger));
+            if let Some(value) = pct_slider(
+                ui,
+                "Hair trigger starts at",
+                hair.begin,
+                1..=hair.end.saturating_sub(1).clamp(1, 100),
+                edited,
+            ) {
+                next.begin = value;
+            }
+            if let Some(value) = pct_slider(
+                ui,
+                "Hair trigger full at",
+                hair.end,
+                hair.begin.saturating_add(1).min(100)..=100,
+                edited,
+            ) {
+                next.end = value;
+            }
+        }
+        if next != hair {
+            msgs.push(UiMsg::Edit(
+                FieldId::HairTrigger(trigger),
+                Value::HairTrigger(next),
+            ));
+        }
     }
 }
 

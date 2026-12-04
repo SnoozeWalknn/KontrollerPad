@@ -5,10 +5,6 @@ use std::time::{Duration, Instant};
 use egui::{Vec2, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Node, Queryable};
-use kontrollerpad::demo;
-use kontrollerpad::model::{AppModel, Page, UiMsg};
-use kontrollerpad::shell;
-use kontrollerpad::theme;
 use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase};
 use gamesir_proto::bank::{Bank, Slot, SwitchTarget};
 use gamesir_proto::consts::{PROFILE_LEN, REPORT_LEN, REPORT_STATE};
@@ -16,6 +12,10 @@ use gamesir_proto::profile::{
     Analog, Audio, Button, Deadzone, Extend, FieldId, HairTrigger, Motor, Stick, Trigger, Value,
 };
 use gamesir_proto::session::SessionEvent;
+use kontrollerpad::demo;
+use kontrollerpad::model::{AppModel, Page, UiMsg};
+use kontrollerpad::shell;
+use kontrollerpad::theme;
 
 const TEST_WINDOW_SIZE: Vec2 = Vec2::new(1280.0, 800.0);
 const MIN_WINDOW_SIZE: Vec2 = Vec2::new(960.0, 640.0);

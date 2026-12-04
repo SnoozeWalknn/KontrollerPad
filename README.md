@@ -11,11 +11,16 @@ only.
 
 - Works with the Cyclone 2 only.
 - Edits the four profiles, the Shift layer and the lights.
+- Remaps buttons to gamepad, keyboard and mouse outputs, with turbo and editable paddle macros.
+- Tunes both sticks and triggers: deadzones, output ranges, response curves and hair-trigger modes.
+- Configures motion controls and global lighting, including animation frames, speed and playback preview.
+- Renames profiles, chooses the Shift button and stages targeted resets before saving.
 - Saves only the changes you make, then reads them back to check they stuck.
 - Backs up each profile before its first write in every connection, under
   `$XDG_DATA_HOME/kontrollerpad/backups/` (`~/.local/share/kontrollerpad/backups/` by
   default). Restore a backup from Settings.
 - Never changes the active profile unless you ask.
+- Keeps edits staged when a profile changes on the controller, and waits for fresh data after reconnecting.
 - Does not update firmware. Use the official app for that.
 
 It behaves differently from the official app in a few places, mostly where the

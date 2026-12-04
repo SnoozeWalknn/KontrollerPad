@@ -2,7 +2,6 @@
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::commands;
 use gamesir_proto::image::{Image, ImageError};
-use gamesir_proto::session::Request;
 use serde_json::Value;
 
 fn bytes(v: &Value) -> Vec<u8> {
@@ -30,18 +29,10 @@ fn image_write_plan_matches_official() {
 
         let reports: Vec<Vec<u8>> = match old.write_plan(&new) {
             None => vec![],
-            Some(Request::Write {
-                bank: b,
-                offset,
-                data,
-            }) => {
-                assert_eq!(b, bank, "{name}");
-                commands::write_range(b, offset, &data)
-                    .iter()
-                    .map(|r| r.as_bytes().to_vec())
-                    .collect()
-            }
-            Some(other) => panic!("{name}: unexpected request {other:?}"),
+            Some((offset, data)) => commands::write_range(bank, offset, &data)
+                .iter()
+                .map(|r| r.as_bytes().to_vec())
+                .collect(),
         };
         let expected: Vec<Vec<u8>> = c["reports"].as_array().unwrap().iter().map(bytes).collect();
         assert_eq!(reports, expected, "{name}");

@@ -1,9 +1,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kontrollerpad::model::{
-    AppModel, Page, ResetScope, StagedField, StagedValue, UiMsg, connection_label_for_pid,
-};
 use gamesir_hid::{Command, DeviceEvent, PadInfo, SavePhase};
 use gamesir_proto::bank::{Bank, Slot, SwitchTarget};
 use gamesir_proto::commands::Paddle;
@@ -15,6 +12,9 @@ use gamesir_proto::profile::{
     MAX_STEPS, Macro, MacroStep, MotionKind, Motor, Output, Profile, Stick, Trigger, Value, Wheel,
 };
 use gamesir_proto::session::SessionEvent;
+use kontrollerpad::model::{
+    AppModel, Page, ResetScope, StagedField, StagedValue, UiMsg, connection_label_for_pid,
+};
 
 fn slot(n: u8) -> Slot {
     Slot::new(n).expect("valid slot 1..=4")
@@ -764,8 +764,14 @@ fn reset_sticks_motion_and_all_stage_js_defaults() {
 }
 
 #[test]
-fn vibrate_toggle_light_and_focus_emit_commands() {
+fn vibration_animation_preview_and_focus_emit_commands() {
     let mut model = AppModel::default();
+    model.on_connect(PadInfo {
+        devnode: "/dev/hidraw-test".into(),
+        pid: 0x100B,
+        name: "Cyclone 2".into(),
+        uniq: "test".into(),
+    });
     let p1 = Bank::Profile(slot(1));
     let base = Profile::apply(
         &Image::new(p1, blank_profile_bytes()).unwrap(),
@@ -779,19 +785,205 @@ fn vibrate_toggle_light_and_focus_emit_commands() {
     assert_eq!(
         model.on_ui(UiMsg::Vibrate),
         vec![Command::Vibrate {
-            left: 100,
-            right: 50,
+            left: 255,
+            right: 128,
             duration: Duration::from_millis(1000),
         }]
     );
     assert_eq!(
-        model.on_ui(UiMsg::ToggleLight(true)),
-        vec![Command::SetLightStatus { on: true, frame: 0 }]
+        model.on_ui(UiMsg::PlayAnimation {
+            playing: true,
+            frame: 3,
+        }),
+        vec![Command::SetLightStatus { on: true, frame: 3 }]
     );
     assert_eq!(
         model.on_ui(UiMsg::Focus(false)),
         vec![Command::SetFocused(false)]
     );
+}
+
+#[test]
+fn saving_lights_resumes_paused_preview_and_normalizes_out_of_range_slot() {
+    let mut model = AppModel::default();
+    model.on_connect(PadInfo {
+        devnode: "/dev/hidraw-test".into(),
+        pid: 0x100B,
+        name: "Cyclone 2".into(),
+        uniq: "test".into(),
+    });
+    let mut light_bytes = blank_light_bytes();
+    light_bytes[0] = 4; // out-of-range temporary preview slot 5
+    light_bytes[1] = 2;
+    load_bank(&mut model, Bank::Light, light_bytes);
+    model.on_ui(UiMsg::SelectPage(Page::Lights));
+
+    // Pause animation preview on frame 2.
+    assert_eq!(
+        model.on_ui(UiMsg::PlayAnimation {
+            playing: false,
+            frame: 2,
+        }),
+        vec![Command::SetLightStatus {
+            on: false,
+            frame: 2,
+        }]
+    );
+
+    // Edit slot 0 frame 0 color and save.
+    model.on_ui(UiMsg::EditLight(
+        LightField::Frame {
+            slot: 0,
+            frame: 0,
+            zone: Zone::LeftGrip,
+        },
+        LightValue::Rgb([0x12, 0x34, 0x56]),
+    ));
+    let cmds = model.on_ui(UiMsg::Save);
+    assert_eq!(
+        cmds.len(),
+        2,
+        "expected SetLightStatus resume + Save: {cmds:?}"
+    );
+    assert_eq!(
+        cmds[0],
+        Command::SetLightStatus { on: true, frame: 1 },
+        "resume op 13 must precede Light bank write"
+    );
+    match &cmds[1] {
+        Command::Save { image, .. } => {
+            assert_eq!(image.bank(), Bank::Light);
+            assert_eq!(
+                image.bytes()[0],
+                0,
+                "saving edits to slot 0 when raw byte 0 was 4 must normalize ConfigIndex to 0"
+            );
+        }
+        other => panic!("expected Command::Save, got {other:?}"),
+    }
+
+    // Leaving Lights page while paused also resumes playback.
+    model.on_ui(UiMsg::PlayAnimation {
+        playing: false,
+        frame: 2,
+    });
+    assert_eq!(
+        model.on_ui(UiMsg::SelectPage(Page::Buttons)),
+        vec![Command::SetLightStatus { on: true, frame: 1 }]
+    );
+}
+
+#[test]
+fn vibration_fallback_and_trigger_preview_use_full_byte_scale_and_stop_safely() {
+    let mut model = AppModel::default();
+    // Disconnected timed test emits nothing.
+    assert!(model.on_ui(UiMsg::Vibrate).is_empty());
+
+    let info = PadInfo {
+        devnode: "/dev/hidraw-test".into(),
+        pid: 0x100B,
+        name: "Cyclone 2".into(),
+        uniq: "test".into(),
+    };
+    model.on_connect(info.clone());
+    let p1 = Bank::Profile(slot(1));
+    load_bank(&mut model, p1, blank_profile_bytes());
+
+    // When both profile grip motors are 0%, timed test falls back to full 255/255 like official identify.
+    assert_eq!(
+        model.on_ui(UiMsg::Vibrate),
+        vec![Command::Vibrate {
+            left: 255,
+            right: 255,
+            duration: Duration::from_millis(1000),
+        }]
+    );
+
+    let send_triggers = |m: &mut AppModel, lt: u8, rt: u8| {
+        let mut rep = vec![0u8; 64];
+        rep[0] = 0x12;
+        rep[8] = lt;
+        rep[9] = rt;
+        m.on_device(DeviceEvent::Session(SessionEvent::KeyState(rep)));
+    };
+
+    model.on_ui(UiMsg::SelectPage(Page::Vibration));
+    model.on_ui(UiMsg::SetTriggerVibrationTest(true));
+    assert!(model.trigger_vibration_test());
+
+    // Idle triggers emit nothing.
+    send_triggers(&mut model, 0, 0);
+    assert!(model.on_ui(UiMsg::VibrationPreviewTick).is_empty());
+
+    // Holding LT/RT emits raw 0..=255 values and refreshes while held.
+    send_triggers(&mut model, 200, 127);
+    let expected_hold = vec![Command::Vibrate {
+        left: 200,
+        right: 127,
+        duration: Duration::from_millis(150),
+    }];
+    assert_eq!(model.on_ui(UiMsg::VibrationPreviewTick), expected_hold);
+    assert_eq!(model.on_ui(UiMsg::VibrationPreviewTick), expected_hold);
+
+    // Releasing sends zero once, then nothing.
+    send_triggers(&mut model, 0, 0);
+    assert_eq!(
+        model.on_ui(UiMsg::VibrationPreviewTick),
+        vec![Command::Vibrate {
+            left: 0,
+            right: 0,
+            duration: Duration::ZERO,
+        }]
+    );
+    assert!(model.on_ui(UiMsg::VibrationPreviewTick).is_empty());
+
+    // Disabling test while held stops motors immediately.
+    send_triggers(&mut model, 255, 0);
+    assert!(!model.on_ui(UiMsg::VibrationPreviewTick).is_empty());
+    assert_eq!(
+        model.on_ui(UiMsg::SetTriggerVibrationTest(false)),
+        vec![Command::Vibrate {
+            left: 0,
+            right: 0,
+            duration: Duration::ZERO,
+        }]
+    );
+
+    // Leaving Vibration page while held stops motors immediately.
+    model.on_ui(UiMsg::SetTriggerVibrationTest(true));
+    assert!(!model.on_ui(UiMsg::VibrationPreviewTick).is_empty());
+    assert_eq!(
+        model.on_ui(UiMsg::SelectPage(Page::Buttons)),
+        vec![Command::Vibrate {
+            left: 0,
+            right: 0,
+            duration: Duration::ZERO,
+        }]
+    );
+
+    // Losing focus while held stops motors immediately.
+    model.on_ui(UiMsg::SelectPage(Page::Vibration));
+    assert!(!model.on_ui(UiMsg::VibrationPreviewTick).is_empty());
+    assert_eq!(
+        model.on_ui(UiMsg::Focus(false)),
+        vec![
+            Command::SetFocused(false),
+            Command::Vibrate {
+                left: 0,
+                right: 0,
+                duration: Duration::ZERO,
+            },
+        ]
+    );
+    assert!(model.on_ui(UiMsg::VibrationPreviewTick).is_empty());
+
+    // Disconnect and reconnect reset trigger preview state.
+    model.on_ui(UiMsg::Focus(true));
+    assert!(model.trigger_vibration_test());
+    model.on_device(DeviceEvent::Disconnected);
+    assert!(!model.trigger_vibration_test());
+    model.on_connect(info);
+    assert!(!model.trigger_vibration_test());
 }
 
 #[test]
@@ -1030,7 +1222,7 @@ fn light_rgb_follows_re_edited_staged_zone() {
 }
 
 #[test]
-fn combined_profile_and_light_save_ends_saved_to_profile() {
+fn combined_save_label_names_both_targets() {
     let mut model = AppModel::default();
     let p1 = Bank::Profile(slot(1));
     load_bank(&mut model, p1, blank_profile_bytes());
@@ -1060,7 +1252,11 @@ fn combined_profile_and_light_save_ends_saved_to_profile() {
             }
         }
     }
-    assert_eq!(model.save_label(), "Saved to Profile 1");
+    let label = model.save_label();
+    assert!(
+        label.starts_with("Saved to ") && label.contains("Profile 1") && label.contains("Lights"),
+        "{label}"
+    );
     assert_eq!(model.last_saved_count(), Some(3));
     assert!(!model.is_saving());
 }
@@ -1116,4 +1312,71 @@ fn reconnect_clears_in_flight_progress() {
         uniq: "t".into(),
     });
     assert!(model.save_phase().is_none());
+}
+
+#[test]
+fn reconnect_requires_fresh_images_and_saves_against_the_new_base() {
+    let mut model = AppModel::default();
+    let bank = Bank::Profile(slot(1));
+    let info = PadInfo {
+        devnode: "/dev/hidraw-test".into(),
+        pid: 0x100B,
+        name: "Cyclone 2".into(),
+        uniq: "test".into(),
+    };
+    model.on_connect(info.clone());
+    load_bank(&mut model, bank, blank_profile_bytes());
+    model.on_ui(UiMsg::Edit(
+        FieldId::KeyMap(Button::L4),
+        Value::KeyMap(vec![KeyCode(11)]),
+    ));
+    model.on_device(DeviceEvent::Disconnected);
+    model.on_connect(info);
+    assert!(model.image(bank).is_none());
+    assert!(!model.save_ready());
+    assert!(model.on_ui(UiMsg::Save).is_empty());
+    assert_eq!(model.staged_count(), 1);
+    let mut fresh = blank_profile_bytes();
+    fresh[32] = 37;
+    load_bank(&mut model, bank, fresh.clone());
+    assert!(model.save_ready());
+    let commands = model.on_ui(UiMsg::Save);
+    assert!(commands.iter().any(|command| matches!(command, Command::Save { base, image } if base.bytes() == fresh && image.bytes()[32] == 37)));
+}
+
+#[test]
+fn refresh_during_save_survives_outside_the_edited_range() {
+    let mut model = AppModel::default();
+    model.on_connect(PadInfo {
+        devnode: "/dev/hidraw-test".into(),
+        pid: 0x100B,
+        name: "Cyclone 2".into(),
+        uniq: "test".into(),
+    });
+    let bank = Bank::Profile(slot(1));
+    load_bank(&mut model, bank, blank_profile_bytes());
+    model.on_ui(UiMsg::Edit(
+        FieldId::KeyMap(Button::L4),
+        Value::KeyMap(vec![KeyCode(11)]),
+    ));
+    assert!(
+        model
+            .on_ui(UiMsg::Save)
+            .iter()
+            .any(|command| matches!(command, Command::Save { .. }))
+    );
+    model.on_device(DeviceEvent::Session(SessionEvent::ImageRefreshed {
+        bank,
+        offset: 32,
+        bytes: vec![37],
+    }));
+    model.on_device(DeviceEvent::SaveProgress {
+        bank,
+        phase: SavePhase::Saved,
+    });
+    assert_eq!(model.image(bank).unwrap().bytes()[32], 37);
+    assert_eq!(
+        model.effective_value(bank, FieldId::KeyMap(Button::L4)),
+        Some(Value::KeyMap(vec![KeyCode(11)]))
+    );
 }

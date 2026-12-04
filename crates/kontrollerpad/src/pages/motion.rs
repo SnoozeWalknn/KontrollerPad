@@ -2,10 +2,10 @@
 //! output.
 
 use egui::Ui;
-use gamesir_proto::profile::{Analog, FieldId, KeyCode, MotionKind, Output, Value};
+use gamesir_proto::profile::{Analog, FieldId, KeyCode, MotionKind, Value};
 
 use super::buttons::TARGETS;
-use super::sticks::curve_editor;
+use super::sticks::{curve_editor, output};
 use super::{heading, is_staged, local, para, pct_slider, section_label, segmented, set_local};
 use crate::model::{AppModel, UiMsg};
 
@@ -40,9 +40,6 @@ const KEYS: [(&str, &str); 19] = [
     ("Nothing", "NC"),
 ];
 const KEYS_PER_ROW: usize = 5;
-/// `outputType` values (renderer `outputTypeOptions`); 3 (Wheel) is shown but not offered.
-const OUTPUTS: [(&str, u8); 3] = [("Left stick", 1), ("Right stick", 2), ("Mouse", 4)];
-const WHEEL: u8 = 3;
 
 /// The inspector for the Motion page.
 pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
@@ -72,7 +69,7 @@ pub fn show(ui: &mut Ui, model: &AppModel) -> Vec<UiMsg> {
 }
 
 fn key_code(js: &str) -> KeyCode {
-    KeyCode::from_name(js).unwrap_or(KeyCode(255))
+    KeyCode::from_name(js).unwrap_or(KeyCode::NC)
 }
 
 fn body(ui: &mut Ui, model: &AppModel, kind: MotionKind, msgs: &mut Vec<UiMsg>) {
@@ -116,6 +113,11 @@ fn body(ui: &mut Ui, model: &AppModel, kind: MotionKind, msgs: &mut Vec<UiMsg>) 
         MotionKind::Tilt => &AXIS[..2],
     };
     if let Some(Value::Byte(o)) = get(axis) {
+        if kind == MotionKind::Tilt && o == 2 {
+            ui.add_enabled_ui(false, |ui| {
+                segmented(ui, "motion.axis.stored", &["Both (stored)"], Some(0));
+            });
+        }
         let at = (usize::from(o) < axes.len()).then_some(usize::from(o));
         if let Some(i) = segmented(ui, &id("axis"), axes, at) {
             msgs.push(UiMsg::Edit(axis, Value::Byte(i as u8)));
@@ -146,6 +148,24 @@ fn body(ui: &mut Ui, model: &AppModel, kind: MotionKind, msgs: &mut Vec<UiMsg>) 
         ) {
             next.end = v;
         }
+        if let Some(value) = pct_slider(
+            ui,
+            "Minimum output",
+            dz.anti_begin,
+            0..=dz.anti_end.saturating_sub(1).min(100),
+            edited,
+        ) {
+            next.anti_begin = value;
+        }
+        if let Some(value) = pct_slider(
+            ui,
+            "Maximum output",
+            dz.anti_end,
+            dz.anti_begin.saturating_add(1).min(100)..=100,
+            edited,
+        ) {
+            next.anti_end = value;
+        }
         if next != dz {
             msgs.push(UiMsg::Edit(dz_field, Value::Deadzone(next)));
         }
@@ -159,23 +179,14 @@ fn body(ui: &mut Ui, model: &AppModel, kind: MotionKind, msgs: &mut Vec<UiMsg>) 
 
     let out_field = FieldId::MotionOutput(kind);
     if let Some(Value::Output(out)) = get(out_field) {
-        section_label(ui, "Works as");
-        let mut names: Vec<&str> = OUTPUTS.iter().map(|(n, _)| *n).collect();
-        if out.kind == WHEEL {
-            names.push("Keys");
-        }
-        let at = OUTPUTS
-            .iter()
-            .position(|(_, k)| *k == out.kind)
-            .or((out.kind == WHEEL).then_some(OUTPUTS.len()));
-        if let Some(i) = segmented(ui, &id("out"), &names, at)
-            && let Some(&(_, k)) = OUTPUTS.get(i)
-        {
-            msgs.push(UiMsg::Edit(
-                out_field,
-                Value::Output(Output { kind: k, ..out }),
-            ));
-        }
+        output(
+            ui,
+            &id("output"),
+            out_field,
+            out,
+            is_staged(model, out_field),
+            msgs,
+        );
     }
 }
 

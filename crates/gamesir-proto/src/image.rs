@@ -3,7 +3,6 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::bank::Bank;
-use crate::session::Request;
 
 /// The bytes of one bank, always exactly `bank.image_len()` long.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,14 +71,62 @@ impl Image {
     }
 
     /// The single write that turns `self` (what the pad holds) into `new`, covering only the diff
-    /// range, as `Ha.writeProfile` sends it; `None` when nothing changed.
-    pub fn write_plan(&self, new: &Image) -> Option<Request> {
+    /// range, as `Ha.writeProfile` sends it: the offset and the bytes to write. `None` when
+    /// nothing changed.
+    pub fn write_plan(&self, new: &Image) -> Option<(u16, Vec<u8>)> {
         let range = self.diff_range(new)?;
-        Some(Request::Write {
-            bank: new.bank,
+        Some((
             // Images are at most 680 bytes, so the offset always fits.
-            offset: range.start as u16,
-            data: new.bytes[range].to_vec(),
-        })
+            range.start as u16,
+            new.bytes[range].to_vec(),
+        ))
+    }
+
+    /// `self` with `bytes` written at `offset`, or `None` when the range leaves the image.
+    pub fn patched(&self, offset: u16, bytes: &[u8]) -> Option<Image> {
+        let start = usize::from(offset);
+        let end = start.checked_add(bytes.len())?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let mut patched = self.bytes.clone();
+        patched[start..end].copy_from_slice(bytes);
+        Image::new(self.bank, patched).ok()
+    }
+
+    /// The image a refresh of `bytes` at `offset` produces.
+    ///
+    /// `current` is the cached image of `bank`, if any: it is patched in place. Without a
+    /// cached image, only a refresh that covers the whole bank at offset 0 can produce one.
+    /// `None` when the refreshed range leaves the image.
+    pub fn refreshed(
+        current: Option<&Image>,
+        bank: Bank,
+        offset: u16,
+        bytes: &[u8],
+    ) -> Option<Image> {
+        match current {
+            Some(image) => image.patched(offset, bytes),
+            None if usize::from(offset) == 0 => Image::new(bank, bytes.to_vec()).ok(),
+            None => None,
+        }
+    }
+
+    /// `self` (the freshest image of the bank) with `target`'s bytes in `range` applied.
+    ///
+    /// This is how a finished save lands in the cache: the bytes the pad changed outside the
+    /// user's edit range survive, and the bytes inside it are the ones that were written and
+    /// verified. `None` when the range leaves the image.
+    pub fn merged(&self, target: &Image, range: &Range<usize>) -> Option<Image> {
+        assert_eq!(
+            self.bank, target.bank,
+            "merge of images from different banks"
+        );
+        if range.end > self.bytes.len() {
+            return None;
+        }
+        let mut merged = self.bytes.clone();
+        merged[range.clone()].copy_from_slice(&target.bytes[range.clone()]);
+        Image::new(self.bank, merged).ok()
     }
 }

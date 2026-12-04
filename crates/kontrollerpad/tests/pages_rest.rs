@@ -5,14 +5,14 @@ use egui::accesskit::Role;
 use egui::{Pos2, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use kontrollerpad::model::{AppModel, Page, UiMsg};
-use kontrollerpad::shell;
-use kontrollerpad::theme;
 use gamesir_hid::{BackupDir, Command, DeviceEvent, PadInfo};
 use gamesir_proto::bank::{Bank, Slot};
 use gamesir_proto::consts::{LIGHT_LEN, PROFILE_LEN, REPORT_LEN, REPORT_STATE};
 use gamesir_proto::profile::{Extend, FieldId, KeyCode, MotionKind, Value};
 use gamesir_proto::session::SessionEvent;
+use kontrollerpad::model::{AppModel, Page, UiMsg};
+use kontrollerpad::shell;
+use kontrollerpad::theme;
 
 fn key_report() -> Vec<u8> {
     let mut r = vec![0u8; REPORT_LEN];
@@ -39,7 +39,9 @@ fn connected_model(profile: Vec<u8>) -> AppModel {
         }));
     };
     load(&mut model, slot, profile);
-    load(&mut model, Bank::Light, vec![0u8; LIGHT_LEN]);
+    let mut light = vec![0u8; LIGHT_LEN];
+    light[1] = gamesir_proto::light::SOLID_KIND;
+    load(&mut model, Bank::Light, light);
     model.on_device(DeviceEvent::Session(SessionEvent::CurrentProfile(slot)));
     model.on_device(DeviceEvent::Session(SessionEvent::KeyState(key_report())));
     model
@@ -95,7 +97,7 @@ fn press(pos: Pos2, pressed: bool) -> egui::Event {
 }
 
 #[test]
-fn hue_drag_changes_ambient() {
+fn solid_hue_drag_changes_ambient_and_stages_four_zones() {
     let mut h = harness(connected_model(vec![0u8; PROFILE_LEN]), Page::Lights);
     let ring = h
         .get_by_role_and_label(Role::Slider, "Hue")
@@ -125,6 +127,11 @@ fn hue_drag_changes_ambient() {
         assert!(g.abs_diff(w) <= 3, "ambient {got:?}, want ≈ {want:?}");
     }
     assert!(h.get_by_label("#A445F7").raw_bounds().is_some());
+    assert_eq!(
+        h.state().model.staged_count(),
+        4,
+        "one solid edit stages exactly the four visible zones"
+    );
 }
 
 #[test]
@@ -151,15 +158,23 @@ fn vibration_test_is_sent_at_once_for_one_second() {
 }
 
 #[test]
-fn light_switch_is_sent_at_once() {
-    let mut h = harness(connected_model(vec![0u8; PROFILE_LEN]), Page::Lights);
-    h.get_by_role_and_label(Role::CheckBox, "Light on").click();
+fn animation_preview_is_sent_at_once_with_one_based_frame() {
+    let mut model = connected_model(vec![0u8; PROFILE_LEN]);
+    let mut bytes = vec![0; LIGHT_LEN];
+    bytes[1] = 2;
+    model.on_device(DeviceEvent::Session(SessionEvent::ImageLoaded {
+        bank: Bank::Light,
+        bytes,
+    }));
+    let mut h = harness(model, Page::Lights);
+    h.get_by_role_and_label(Role::CheckBox, "Play animation")
+        .click();
     h.run_steps(2);
     let s = h.state();
     assert!(s.model.staged().is_empty());
     assert!(s.cmds.contains(&Command::SetLightStatus {
         on: false,
-        frame: 0
+        frame: 1
     }));
 }
 
@@ -185,7 +200,8 @@ fn settings_shows_both_firmware_versions() {
 
 #[test]
 fn settings_restore_sends_the_backup() {
-    let root = std::env::temp_dir().join(format!("kontrollerpad-pages-rest-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("kontrollerpad-pages-rest-{}", std::process::id()));
     let session = root.join("1764720000");
     std::fs::create_dir_all(&session).unwrap();
     let file = session.join("bank-1.bin");
@@ -258,4 +274,22 @@ fn tilt_axis_has_no_combine() {
     h.run_steps(2);
     assert!(h.query_by_label("Roll").is_some());
     assert!(h.query_by_label("Both").is_none());
+}
+
+#[test]
+fn stored_tilt_combine_is_visible_but_not_offered_as_a_new_choice() {
+    let mut model = connected_model(vec![0u8; PROFILE_LEN]);
+    let field = FieldId::MotionOrientation(MotionKind::Tilt);
+    model.on_ui(UiMsg::Edit(field, Value::Byte(2)));
+    let mut h = harness(model, Page::Motion);
+    h.get_by_role_and_label(Role::Button, "Tilt").click();
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Both (stored)")
+            .is_disabled()
+    );
+    h.get_by_role_and_label(Role::Button, "Yaw").click();
+    h.run_steps(3);
+    assert_eq!(effective(&h, field), Some(Value::Byte(0)));
+    assert!(h.query_by_label("Both (stored)").is_none());
 }
